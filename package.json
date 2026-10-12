@@ -1,0 +1,38 @@
+{
+  "name": "ai-browser",
+  "version": "1.0.0",
+  "description": "Autonomous Agentic Web Browser built with PERN Architecture and Electron.js",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "dev:electron": "wait-on tcp:5173 && electron .",
+    "dev": "concurrently -k -n \"BACKEND,FRONTEND,ELECTRON\" -c \"cyan,magenta,yellow\" \"npm run dev:backend\" \"npm run dev:frontend\" \"npm run dev:electron\"",
+    "build:frontend": "npm --prefix frontend run build",
+    "build": "npm run build:frontend",
+    "start": "electron .",
+    "install:all": "npm install && npm --prefix backend install && npm --prefix frontend install"
+  },
+  "keywords": [
+    "browser",
+    "electron",
+    "react",
+    "postgresql",
+    "supabase",
+    "express",
+    "agentic-browser",
+    "cdp",
+    "multimodal-ai"
+  ],
+  "author": "SEDA-A Group No. 11",
+  "license": "MIT",
+  "dependencies": {
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.117.3"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "electron": "^35.0.0",
+    "wait-on": "^8.0.2"
+  }
+}

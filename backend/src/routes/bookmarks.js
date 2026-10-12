@@ -1,0 +1,41 @@
+import { Router } from 'express';
+import { getBookmarks, addBookmark, deleteBookmark } from '../services/store.js';
+
+const router = Router();
+
+// GET /api/bookmarks
+router.get('/', async (req, res) => {
+  try {
+    const { profileId } = req.query;
+    const bookmarks = await getBookmarks(profileId);
+    res.json({ success: true, count: bookmarks.length, data: bookmarks });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// POST /api/bookmarks
+router.post('/', async (req, res) => {
+  try {
+    const { title, url, favicon_url, folder, profile_id } = req.body;
+    if (!url || !title) {
+      return res.status(400).json({ success: false, message: 'Title and URL are required' });
+    }
+    const bookmark = await addBookmark({ title, url, favicon_url, folder, profile_id });
+    res.status(201).json({ success: true, data: bookmark });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// DELETE /api/bookmarks/:id
+router.delete('/:id', async (req, res) => {
+  try {
+    await deleteBookmark(req.params.id);
+    res.json({ success: true, message: 'Bookmark removed' });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+export default router;

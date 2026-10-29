@@ -58,7 +58,7 @@ export default function AuthModal() {
         left: 0,
         right: 0,
         bottom: 0,
-        backgroundColor: 'rgba(0, 0, 0, 0.75)',
+        backgroundColor: 'var(--bg-modal-backdrop)',
         backdropFilter: 'blur(8px)',
         display: 'flex',
         alignItems: 'center',
@@ -73,7 +73,7 @@ export default function AuthModal() {
           width: '420px',
           borderRadius: '16px',
           padding: '28px',
-          boxShadow: 'var(--shadow-lg), 0 0 35px rgba(0, 0, 0, 0.8)'
+          boxShadow: 'var(--shadow-modal)'
         }}
         onClick={(e) => e.stopPropagation()}
       >

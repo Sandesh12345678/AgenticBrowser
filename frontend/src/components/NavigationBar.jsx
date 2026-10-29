@@ -14,8 +14,13 @@ import {
   Settings,
   Sparkles,
   User,
+  Shield,
   ShieldAlert,
-  Bot
+  Sun,
+  Moon,
+  Copy,
+  Check,
+  X
 } from 'lucide-react';
 
 export default function NavigationBar() {
@@ -29,12 +34,16 @@ export default function NavigationBar() {
     toggleBookmark,
     isBookmarked,
     settings,
+    toggleTheme,
     history,
+    profiles,
+    activeProfileId,
+    openIncognitoBrowser,
+    isIncognitoWindow,
     setIsSettingsOpen,
     setIsHistoryOpen,
     setIsBookmarksOpen,
     setIsProfileOpen,
-    setIsAuthOpen,
     isSidePanelOpen,
     setIsSidePanelOpen,
     clearBrowsingCache
@@ -43,7 +52,11 @@ export default function NavigationBar() {
   const [inputUrl, setInputUrl] = useState('');
   const [isFocused, setIsFocused] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [copied, setCopied] = useState(false);
   const omniboxRef = useRef(null);
+
+  // Active profile object
+  const activeProfile = profiles.find(p => p.id === activeProfileId) || profiles[0] || { name: 'Default' };
 
   // Keep input in sync with active tab URL when tab changes or navigates
   useEffect(() => {
@@ -73,10 +86,18 @@ export default function NavigationBar() {
     }
   };
 
+  const handleCopyUrl = () => {
+    if (activeTab?.url && activeTab.url !== 'about:blank') {
+      navigator.clipboard.writeText(activeTab.url);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
+  };
+
   // Filter suggestion list based on current typed query
   const suggestions = inputUrl.trim()
     ? history
-        .filter(h => (h.title && h.title.toLowerCase().includes(inputUrl.toLowerCase())) || h.url.toLowerCase().includes(inputUrl.toLowerCase()))
+        .filter(h => (h.title && h.title.toLowerCase().includes(inputUrl.toLowerCase())) || (h.url && h.url.toLowerCase().includes(inputUrl.toLowerCase())))
         .slice(0, 5)
     : [];
 
@@ -94,7 +115,8 @@ export default function NavigationBar() {
         borderBottom: '1px solid var(--border-subtle)',
         userSelect: 'none',
         position: 'relative',
-        zIndex: 40
+        zIndex: 40,
+        transition: 'background-color 0.25s ease'
       }}
     >
       {/* Navigation Buttons */}
@@ -103,7 +125,7 @@ export default function NavigationBar() {
           className="btn-icon"
           onClick={() => goBack()}
           disabled={!activeTab?.canGoBack}
-          title="Click to go back"
+          title="Click to go back (Alt+Left)"
         >
           <ArrowLeft size={16} />
         </button>
@@ -111,14 +133,14 @@ export default function NavigationBar() {
           className="btn-icon"
           onClick={() => goForward()}
           disabled={!activeTab?.canGoForward}
-          title="Click to go forward"
+          title="Click to go forward (Alt+Right)"
         >
           <ArrowRight size={16} />
         </button>
         <button
           className="btn-icon"
           onClick={() => reloadTab()}
-          title="Reload this page"
+          title="Reload this page (Ctrl+R)"
         >
           <RotateCw size={15} className={activeTab?.isLoading ? 'animate-spin' : ''} />
         </button>
@@ -152,15 +174,15 @@ export default function NavigationBar() {
             borderRadius: '18px',
             background: isFocused ? 'var(--bg-omnibox-focus)' : 'var(--bg-omnibox)',
             border: `1px solid ${isFocused ? 'var(--accent-primary)' : 'var(--border-subtle)'}`,
-            boxShadow: isFocused ? '0 0 0 2px var(--accent-glow)' : 'none',
+            boxShadow: isFocused ? '0 0 0 2px var(--accent-glow)' : 'var(--shadow-sm)',
             transition: 'all 0.15s ease'
           }}
         >
           {/* Security / Search Engine Badge */}
-          {activeTab?.isIncognito ? (
-            <ShieldAlert size={14} color="#c084fc" title="Private Browsing" />
+          {isIncognitoWindow || activeTab?.isIncognito ? (
+            <ShieldAlert size={14} color="#c084fc" title="Private Browsing Active" />
           ) : isSecure ? (
-            <Lock size={14} color="#10b981" title="Secure Connection (HTTPS)" />
+            <Lock size={14} color="#10b981" title="Connection is secure (HTTPS)" />
           ) : (
             <Search size={14} color="var(--text-muted)" title={`Search with ${SEARCH_ENGINES[settings.search_engine]?.name || 'Google'}`} />
           )}
@@ -192,6 +214,33 @@ export default function NavigationBar() {
             onBlur={() => setIsFocused(false)}
             onKeyDown={handleKeyDown}
           />
+
+          {/* Clear input button if typing */}
+          {inputUrl && isFocused && (
+            <button
+              className="btn-icon"
+              style={{ width: '20px', height: '20px' }}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setInputUrl('');
+              }}
+              title="Clear address bar"
+            >
+              <X size={12} />
+            </button>
+          )}
+
+          {/* Copy URL Button */}
+          {activeTab && activeTab.url && activeTab.url !== 'about:blank' && (
+            <button
+              className="btn-icon"
+              style={{ width: '24px', height: '24px', color: copied ? '#10b981' : 'var(--text-muted)' }}
+              onClick={handleCopyUrl}
+              title={copied ? 'URL Copied!' : 'Copy Page URL'}
+            >
+              {copied ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
+            </button>
+          )}
 
           {/* Bookmark Star Button */}
           {activeTab && activeTab.url !== 'about:blank' && (
@@ -294,18 +343,71 @@ export default function NavigationBar() {
           <Trash2 size={15} />
         </button>
 
-        {/* Profile Avatar / Switcher */}
+        {/* 1-Click Dark/Light Mode Theme Toggle */}
         <button
           className="btn-icon"
-          onClick={() => setIsProfileOpen(true)}
-          title="Profile & Supabase Account"
+          onClick={toggleTheme}
+          title={`Switch Theme (Current: ${settings.theme || 'dark'})`}
           style={{
-            background: 'rgba(99, 102, 241, 0.15)',
-            border: '1px solid rgba(99, 102, 241, 0.3)',
-            borderRadius: '50%'
+            color: settings.theme === 'light' ? '#f59e0b' : 'var(--text-secondary)'
           }}
         >
-          <User size={15} color="var(--accent-primary)" />
+          {settings.theme === 'light' ? <Sun size={16} /> : <Moon size={16} />}
+        </button>
+
+        {/* Incognito Window Launcher (Opens separate browser!) */}
+        {!isIncognitoWindow && (
+          <button
+            className="btn-icon"
+            onClick={openIncognitoBrowser}
+            title="Open Separate Incognito Browser (Ctrl+Shift+N)"
+            style={{
+              color: '#c084fc',
+              background: 'rgba(192, 132, 252, 0.1)'
+            }}
+          >
+            <Shield size={15} />
+          </button>
+        )}
+
+        {/* Dynamic Profile Badge & Switcher Button */}
+        <button
+          onClick={() => setIsProfileOpen(true)}
+          title={`Profile: ${activeProfile.name} (Click to manage)`}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            padding: '3px 10px',
+            height: '28px',
+            borderRadius: '14px',
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border-medium)',
+            color: 'var(--text-primary)',
+            fontSize: '11px',
+            fontWeight: 600,
+            cursor: 'pointer',
+            transition: 'all 0.15s ease'
+          }}
+        >
+          <div
+            style={{
+              width: '18px',
+              height: '18px',
+              borderRadius: '50%',
+              background: 'var(--accent-primary)',
+              color: '#fff',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: '10px'
+            }}
+          >
+            {activeProfile.name.charAt(0).toUpperCase()}
+          </div>
+          <span style={{ maxWidth: '80px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {activeProfile.name}
+          </span>
         </button>
 
         {/* Settings */}
@@ -317,7 +419,7 @@ export default function NavigationBar() {
           <Settings size={16} />
         </button>
 
-        {/* AI Co-Pilot Toggle Button (Key Project Feature!) */}
+        {/* AI Co-Pilot Toggle Button */}
         <button
           onClick={() => setIsSidePanelOpen(!isSidePanelOpen)}
           style={{

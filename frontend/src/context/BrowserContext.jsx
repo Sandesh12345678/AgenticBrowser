@@ -11,6 +11,9 @@ export const SEARCH_ENGINES = {
 };
 
 export function BrowserProvider({ children }) {
+  // Check if current window is running as an Incognito Browser Window
+  const isIncognitoWindow = typeof window !== 'undefined' && window.location.search.includes('incognito=true');
+
   // Profiles & Auth
   const [profiles, setProfiles] = useState([
     { id: '00000000-0000-0000-0000-000000000001', name: 'Primary Profile', avatar_url: '', is_active: true }
@@ -23,7 +26,7 @@ export function BrowserProvider({ children }) {
     search_engine: 'google',
     home_page_url: 'about:blank',
     startup_behavior: 'newtab',
-    theme: 'dark',
+    theme: isIncognitoWindow ? 'incognito' : 'dark',
     bookmarks_bar_visible: true,
     do_not_track: true,
     clear_cache_on_exit: false,
@@ -31,8 +34,9 @@ export function BrowserProvider({ children }) {
     gemini_api_key: ''
   });
 
-  // Bookmarks & History
+  // Bookmarks, Shortcuts & History
   const [bookmarks, setBookmarks] = useState([]);
+  const [shortcuts, setShortcuts] = useState([]);
   const [history, setHistory] = useState([]);
 
   // Modals & Panels
@@ -43,17 +47,17 @@ export function BrowserProvider({ children }) {
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [isSidePanelOpen, setIsSidePanelOpen] = useState(false);
 
-  // Tabs state
+  // Tabs state - In Incognito window, all tabs are incognito tabs
   const [tabs, setTabs] = useState([
     {
       id: 'tab-1',
-      title: 'New Tab',
+      title: isIncognitoWindow ? 'Incognito Tab' : 'New Tab',
       url: 'about:blank',
       favicon: '',
       isLoading: false,
       canGoBack: false,
       canGoForward: false,
-      isIncognito: false
+      isIncognito: isIncognitoWindow
     }
   ]);
   const [activeTabId, setActiveTabId] = useState('tab-1');
@@ -66,25 +70,31 @@ export function BrowserProvider({ children }) {
 
   // Apply theme to DOM
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', settings.theme || 'dark');
-  }, [settings.theme]);
+    const currentTheme = isIncognitoWindow ? 'incognito' : (settings.theme || 'dark');
+    document.documentElement.setAttribute('data-theme', currentTheme);
+  }, [settings.theme, isIncognitoWindow]);
 
   // Initial load from backend API
   useEffect(() => {
     async function initData() {
       try {
-        const [profRes, setRes, bkmRes, hisRes] = await Promise.allSettled([
+        const [profRes, setRes, bkmRes, hisRes, scRes] = await Promise.allSettled([
           api.getProfiles(),
           api.getSettings(activeProfileId),
           api.getBookmarks(activeProfileId),
-          api.getHistory(activeProfileId)
+          api.getHistory(activeProfileId),
+          api.getShortcuts(activeProfileId)
         ]);
 
         if (profRes.status === 'fulfilled' && profRes.value?.data) {
           setProfiles(profRes.value.data);
         }
         if (setRes.status === 'fulfilled' && setRes.value?.data) {
-          setSettings(prev => ({ ...prev, ...setRes.value.data }));
+          setSettings(prev => ({
+            ...prev,
+            ...setRes.value.data,
+            theme: isIncognitoWindow ? 'incognito' : (setRes.value.data.theme || 'dark')
+          }));
         }
         if (bkmRes.status === 'fulfilled' && bkmRes.value?.data) {
           setBookmarks(bkmRes.value.data);
@@ -92,12 +102,15 @@ export function BrowserProvider({ children }) {
         if (hisRes.status === 'fulfilled' && hisRes.value?.data) {
           setHistory(hisRes.value.data);
         }
+        if (scRes.status === 'fulfilled' && scRes.value?.data) {
+          setShortcuts(scRes.value.data);
+        }
       } catch (err) {
         console.warn('Initial data load error:', err);
       }
     }
     initData();
-  }, [activeProfileId]);
+  }, [activeProfileId, isIncognitoWindow]);
 
   // Format search or URL
   const formatUrlOrQuery = (input, engine = settings.search_engine) => {
@@ -105,31 +118,45 @@ export function BrowserProvider({ children }) {
       return 'about:blank';
     }
     const clean = input.trim();
-    // Check if it's already a valid protocol
     if (/^(https?|file|ftp):\/\//i.test(clean)) {
       return clean;
     }
-    // Check if it has a domain structure (e.g. google.com, localhost:3000, vite.dev)
     if (/^[a-zA-Z0-9-]+(\.[a-zA-Z]{2,})+(:\d+)?(\/.*)?$/i.test(clean) || /^localhost(:\d+)?(\/.*)?$/i.test(clean)) {
       return `https://${clean}`;
     }
-    // Otherwise treat as search query
     const engineConfig = SEARCH_ENGINES[engine] || SEARCH_ENGINES.google;
     return `${engineConfig.queryUrl}${encodeURIComponent(clean)}`;
+  };
+
+  // Open separate incognito browser window
+  const openIncognitoBrowser = () => {
+    if (window.electronAPI?.openIncognitoWindow) {
+      window.electronAPI.openIncognitoWindow();
+    } else {
+      window.open(window.location.origin + '?incognito=true', '_blank', 'width=1280,height=840');
+    }
+  };
+
+  // Toggle Theme (Dark <-> Light <-> Cyber)
+  const toggleTheme = () => {
+    if (isIncognitoWindow) return; // Incognito stays stealth purple
+    const nextTheme = settings.theme === 'dark' ? 'light' : settings.theme === 'light' ? 'cyber' : 'dark';
+    saveSettings({ theme: nextTheme });
   };
 
   // Tab operations
   const addTab = (options = {}) => {
     const newId = 'tab-' + Date.now();
+    const isIncog = isIncognitoWindow || !!options.isIncognito;
     const newTab = {
       id: newId,
-      title: options.isIncognito ? 'Incognito Tab' : 'New Tab',
+      title: isIncog ? 'Incognito Tab' : 'New Tab',
       url: options.url || 'about:blank',
       favicon: '',
       isLoading: false,
       canGoBack: false,
       canGoForward: false,
-      isIncognito: !!options.isIncognito
+      isIncognito: isIncog
     };
     setTabs(prev => [...prev, newTab]);
     setActiveTabId(newId);
@@ -145,13 +172,13 @@ export function BrowserProvider({ children }) {
         setActiveTabId(fallbackId);
         return [{
           id: fallbackId,
-          title: 'New Tab',
+          title: isIncognitoWindow ? 'Incognito Tab' : 'New Tab',
           url: 'about:blank',
           favicon: '',
           isLoading: false,
           canGoBack: false,
           canGoForward: false,
-          isIncognito: false
+          isIncognito: isIncognitoWindow
         }];
       }
       if (activeTabId === idToClose) {
@@ -214,9 +241,9 @@ export function BrowserProvider({ children }) {
     navigateTo(settings.home_page_url || 'about:blank', tabId);
   };
 
-  // History operations
+  // History operations (strictly disabled in incognito)
   const logHistory = async (url, title, favicon) => {
-    if (!url || url === 'about:blank' || activeTab?.isIncognito) return;
+    if (isIncognitoWindow || activeTab?.isIncognito || !url || url === 'about:blank') return;
     try {
       const res = await api.addHistory({
         url,
@@ -259,26 +286,84 @@ export function BrowserProvider({ children }) {
     if (!tab || !tab.url || tab.url === 'about:blank') return;
     const existing = bookmarks.find(b => b.url === tab.url);
     if (existing) {
-      setBookmarks(prev => prev.filter(b => b.id !== existing.id));
-      try {
-        await api.deleteBookmark(existing.id);
-      } catch (err) {
-        console.warn('Failed to remove bookmark:', err);
-      }
+      await deleteBookmark(existing.id);
     } else {
-      try {
-        const res = await api.addBookmark({
-          title: tab.title || tab.url,
-          url: tab.url,
-          favicon_url: tab.favicon || '',
-          profile_id: activeProfileId
-        });
-        if (res?.data) {
-          setBookmarks(prev => [...prev, res.data]);
-        }
-      } catch (err) {
-        console.warn('Failed to add bookmark:', err);
+      await addBookmark({
+        title: tab.title || tab.url,
+        url: tab.url,
+        favicon_url: tab.favicon || '',
+        profile_id: activeProfileId
+      });
+    }
+  };
+
+  const addBookmark = async (data) => {
+    const payload = { ...data, profile_id: activeProfileId };
+    try {
+      const res = await api.addBookmark(payload);
+      if (res?.data) {
+        setBookmarks(prev => [...prev, res.data]);
+        return res.data;
       }
+    } catch (err) {
+      console.warn('Failed to add bookmark:', err);
+      // Local fallback
+      const fallback = { id: 'bm-' + Date.now(), ...payload };
+      setBookmarks(prev => [...prev, fallback]);
+      return fallback;
+    }
+  };
+
+  const updateBookmark = async (id, updates) => {
+    setBookmarks(prev => prev.map(b => (b.id === id ? { ...b, ...updates } : b)));
+    try {
+      await api.updateBookmark(id, updates);
+    } catch (err) {
+      console.warn('Failed to update bookmark:', err);
+    }
+  };
+
+  const deleteBookmark = async (id) => {
+    setBookmarks(prev => prev.filter(b => b.id !== id));
+    try {
+      await api.deleteBookmark(id);
+    } catch (err) {
+      console.warn('Failed to remove bookmark:', err);
+    }
+  };
+
+  // Dynamic Shortcuts Operations
+  const addShortcut = async (data) => {
+    const payload = { ...data, profile_id: activeProfileId };
+    try {
+      const res = await api.addShortcut(payload);
+      if (res?.data) {
+        setShortcuts(prev => [...prev, res.data]);
+        return res.data;
+      }
+    } catch (err) {
+      console.warn('Failed to add shortcut:', err);
+      const fallback = { id: 'sc-' + Date.now(), ...payload };
+      setShortcuts(prev => [...prev, fallback]);
+      return fallback;
+    }
+  };
+
+  const updateShortcut = async (id, updates) => {
+    setShortcuts(prev => prev.map(s => (s.id === id ? { ...s, ...updates } : s)));
+    try {
+      await api.updateShortcut(id, updates);
+    } catch (err) {
+      console.warn('Failed to update shortcut:', err);
+    }
+  };
+
+  const deleteShortcut = async (id) => {
+    setShortcuts(prev => prev.filter(s => s.id !== id));
+    try {
+      await api.deleteShortcut(id);
+    } catch (err) {
+      console.warn('Failed to delete shortcut:', err);
     }
   };
 
@@ -293,32 +378,76 @@ export function BrowserProvider({ children }) {
     }
   };
 
-  // Profile operations
+  // Dynamic Profile operations
   const changeProfile = async (id) => {
     setActiveProfileId(id);
     setProfiles(prev => prev.map(p => ({ ...p, is_active: p.id === id })));
     try {
       await api.switchProfile(id);
+      // Reload bookmarks, shortcuts, history, settings for the new profile
+      const [bkmRes, scRes, hisRes, setRes] = await Promise.allSettled([
+        api.getBookmarks(id),
+        api.getShortcuts(id),
+        api.getHistory(id),
+        api.getSettings(id)
+      ]);
+      if (bkmRes.status === 'fulfilled' && bkmRes.value?.data) setBookmarks(bkmRes.value.data);
+      if (scRes.status === 'fulfilled' && scRes.value?.data) setShortcuts(scRes.value.data);
+      if (hisRes.status === 'fulfilled' && hisRes.value?.data) setHistory(hisRes.value.data);
+      if (setRes.status === 'fulfilled' && setRes.value?.data) {
+        setSettings(prev => ({
+          ...prev,
+          ...setRes.value.data,
+          theme: isIncognitoWindow ? 'incognito' : (setRes.value.data.theme || 'dark')
+        }));
+      }
     } catch (err) {
       console.warn('Profile switch warning:', err);
     }
   };
 
-  const createNewProfile = async (name) => {
+  const createNewProfile = async (name, avatar_url = '') => {
     try {
-      const res = await api.createProfile(name);
+      const res = await api.createProfile(name, avatar_url);
       if (res?.data) {
         setProfiles(prev => [...prev, res.data]);
         await changeProfile(res.data.id);
+        return res.data;
       }
     } catch (err) {
       console.warn('Profile create error:', err);
     }
   };
 
+  const updateProfile = async (id, data) => {
+    setProfiles(prev => prev.map(p => (p.id === id ? { ...p, ...data } : p)));
+    try {
+      await api.updateProfile(id, data);
+    } catch (err) {
+      console.warn('Profile update error:', err);
+    }
+  };
+
+  const deleteProfile = async (id) => {
+    if (profiles.length <= 1) {
+      throw new Error('Cannot delete the only remaining profile');
+    }
+    try {
+      const res = await api.deleteProfile(id);
+      setProfiles(prev => prev.filter(p => p.id !== id));
+      if (activeProfileId === id) {
+        const nextId = res?.activeProfileId || profiles.find(p => p.id !== id)?.id;
+        if (nextId) await changeProfile(nextId);
+      }
+    } catch (err) {
+      console.warn('Profile delete error:', err);
+      throw err;
+    }
+  };
+
   // Clear cache via Electron API
   const clearBrowsingCache = async (options = { cache: true, cookies: true, storage: true }) => {
-    if (window.electronAPI) {
+    if (window.electronAPI?.clearCache) {
       return await window.electronAPI.clearCache(options);
     }
     return { success: true, message: 'Web storage cleared' };
@@ -327,6 +456,9 @@ export function BrowserProvider({ children }) {
   return (
     <BrowserContext.Provider
       value={{
+        isIncognitoWindow,
+        openIncognitoBrowser,
+
         tabs,
         activeTabId,
         activeTab,
@@ -344,11 +476,21 @@ export function BrowserProvider({ children }) {
 
         settings,
         saveSettings,
+        toggleTheme,
 
         bookmarks,
+        addBookmark,
+        updateBookmark,
+        deleteBookmark,
         toggleBookmark,
         isBookmarked,
         setBookmarks,
+
+        shortcuts,
+        addShortcut,
+        updateShortcut,
+        deleteShortcut,
+        setShortcuts,
 
         history,
         logHistory,
@@ -359,6 +501,8 @@ export function BrowserProvider({ children }) {
         activeProfileId,
         changeProfile,
         createNewProfile,
+        updateProfile,
+        deleteProfile,
 
         user,
         setUser,

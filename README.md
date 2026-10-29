@@ -27,43 +27,39 @@ It provides a Chrome-grade browsing experience with tab management, incognito mo
 
 ## 🚀 Key Features Implemented
 
-1. **Multiple Tab Management**:
-   - Open, switch, and close tabs dynamically.
-   - Smooth navigation: Back, Forward, Reload, Home.
-   - Live favicon resolution and animated loading spinners.
-   - Tab persistence without reloading when switching tabs.
+1. **Dynamic Shortcuts**:
+   - Customizable shortcut tiles on the New Tab page.
+   - Real-time Add, Edit, and Delete with custom titles, URLs, and preset badge colors.
+   - Synchronized per active profile in the database and local resilient store.
 
-2. **Private / Incognito Browsing**:
-   - Distinct purple incognito mode with isolated in-memory session partition (`partition: in-memory-incognito`).
-   - Browsing history is never written to disk or PostgreSQL during incognito sessions.
-   - Cookies and session caches automatically vanish upon tab close.
+2. **Dynamic Bookmarks**:
+   - Interactive Bookmarks Bar with quick `+` Add Bookmark and right-click context menu (Open in new tab, Edit, Delete).
+   - Full-featured Bookmarks Manager modal with search, inline edit, delete, and JSON Import/Export capabilities.
+   - Address bar instant star bookmarking and profile-isolated synchronization.
 
-3. **Multi-Engine Omnibox**:
-   - Intelligent URL detection vs search query parsing.
-   - Dynamic search engines: **Google**, **DuckDuckGo**, **Microsoft Bing**, and **Ecosia**.
-   - Live autocomplete and history suggestions dropdown.
-   - SSL security state badge (`HTTPS` padlock).
+3. **Dark & Light Mode (Instant 1-Click Toggle)**:
+   - 1-Click Sun ☀️ / Moon 🌙 toggle button conveniently accessible directly on the Navigation Bar.
+   - High-contrast, meticulously crafted CSS design system supporting **Dark Slate**, **Clean Daylight (Light Mode)**, **Cyberpunk Neon**, and **Incognito Stealth**.
+   - Smooth CSS transitions across all elements, cards, and modals.
 
-4. **Browser Settings (Google Chrome Style)**:
-   - Dedicated tabbed settings: Search Engine, Appearance, Privacy & Security, Cache & Storage, Profiles, and AI Co-Pilot.
-   - Theme switcher: Dark Slate, Cyberpunk Neon, and Clean Daylight.
-   - Toggleable Bookmarks Bar and "Do Not Track" protection.
+4. **Separate Browser Window in Incognito Mode**:
+   - Opens an independent, isolated browser window (not just a tab) via Electron IPC and `Ctrl+Shift+N`.
+   - Ephemeral in-memory partition (`partition: incognito_*`) ensuring zero disk cache, cookies, or history leakage.
+   - Distinct stealth purple theme and active Incognito badge.
 
-5. **Cache & Browsing Data Management**:
-   - Real-time cache size calculation via Electron IPC.
-   - 1-click cache clearing using `session.defaultSession.clearCache()` and `clearStorageData()`.
+5. **Dynamic Profile Management**:
+   - Multi-profile management allowing users to create, customize avatar colors/initials, edit/rename, and delete profiles.
+   - Active profile switcher in the top navigation bar with 1-click seamless profile switching.
+   - Strict data isolation per profile for history, bookmarks, shortcuts, and preferences.
 
-6. **Browser History & Bookmarks**:
-   - Searchable history modal with timestamps and visit tracking.
-   - One-click deletion of individual items or full history wipe.
-   - Omnibox star toggle for instant bookmarking with dedicated bookmarks bar.
+6. **Enhanced Professional UI**:
+   - Modern browser aesthetics inspired by Google Chrome and Arc with glassmorphism and subtle borders.
+   - Omnibox with HTTPS security lock, copy URL with visual feedback, quick clear button, and autocomplete suggestions.
+   - Clean New Tab Page with live time and date, multi-engine search, and shortcut grid.
+   - Desktop window controls (minimize, maximize, close) with smooth transitions.
 
-7. **Profile Management & Supabase Auth**:
-   - Multi-profile support (e.g., Personal, Work, College) with isolated session storage.
-   - User Sign In / Sign Up dialog integrated with Supabase Authentication.
-
-8. **25% Split-Screen AI Side Panel**:
-   - Dedicated side panel layout matching Section 6 of the project proposal.
+7. **25% Split-Screen AI Side Panel**:
+   - Dedicated side panel layout matching the autonomous agentic architecture.
    - Observes active tab URL and title.
    - Visual status badges for the ReAct loop: **Observe → Reason → Act → Verify**.
    - Interactive prompt input and real-time action logs stream.

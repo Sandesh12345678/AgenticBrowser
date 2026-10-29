@@ -1,9 +1,17 @@
 import React from 'react';
 import { useBrowser } from '../context/BrowserContext';
-import { Plus, X, Globe, Shield, Minus, Square, Copy } from 'lucide-react';
+import { Plus, X, Globe, Shield, Minus, Square, ExternalLink } from 'lucide-react';
 
 export default function TabBar() {
-  const { tabs, activeTabId, setActiveTabId, addTab, closeTab } = useBrowser();
+  const {
+    tabs,
+    activeTabId,
+    setActiveTabId,
+    addTab,
+    closeTab,
+    openIncognitoBrowser,
+    isIncognitoWindow
+  } = useBrowser();
 
   const handleMinimize = () => window.electronAPI?.minimizeWindow();
   const handleMaximize = () => window.electronAPI?.maximizeWindow();
@@ -19,10 +27,37 @@ export default function TabBar() {
         paddingLeft: '10px',
         paddingRight: '6px',
         borderBottom: '1px solid var(--border-subtle)',
-        userSelect: 'none'
+        userSelect: 'none',
+        transition: 'background-color 0.25s ease'
       }}
       className="drag-region"
     >
+      {/* Incognito Window Indicator Badge */}
+      {isIncognitoWindow && (
+        <div
+          className="no-drag"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            padding: '4px 10px',
+            marginRight: '8px',
+            borderRadius: '20px',
+            background: 'linear-gradient(135deg, rgba(88, 28, 135, 0.4), rgba(147, 51, 234, 0.25))',
+            border: '1px solid rgba(192, 132, 252, 0.35)',
+            color: '#d8b4fe',
+            fontSize: '11px',
+            fontWeight: 600,
+            letterSpacing: '0.3px',
+            boxShadow: '0 0 12px rgba(168, 85, 247, 0.2)'
+          }}
+          title="Private browsing window. History, cookies, and cache are not recorded."
+        >
+          <Shield size={13} color="#c084fc" />
+          <span>INCOGNITO</span>
+        </div>
+      )}
+
       {/* Tab Strip */}
       <div
         className="no-drag"
@@ -40,7 +75,7 @@ export default function TabBar() {
       >
         {tabs.map((tab) => {
           const isActive = tab.id === activeTabId;
-          const isIncognito = tab.isIncognito;
+          const isIncog = tab.isIncognito || isIncognitoWindow;
 
           return (
             <div
@@ -56,17 +91,20 @@ export default function TabBar() {
                 minWidth: '130px',
                 borderRadius: '8px 8px 0 0',
                 background: isActive
-                  ? isIncognito ? 'rgba(88, 28, 135, 0.45)' : 'var(--bg-tab-active)'
-                  : isIncognito ? 'rgba(59, 7, 100, 0.2)' : 'var(--bg-tab-inactive)',
-                borderTop: isActive ? `2px solid ${isIncognito ? '#c084fc' : 'var(--accent-primary)'}` : '2px solid transparent',
+                  ? isIncog ? 'var(--bg-tab-active)' : 'var(--bg-tab-active)'
+                  : isIncog ? 'var(--bg-tab-inactive)' : 'var(--bg-tab-inactive)',
+                borderTop: isActive
+                  ? `2px solid ${isIncog ? '#c084fc' : 'var(--accent-primary)'}`
+                  : '2px solid transparent',
                 borderLeft: '1px solid var(--border-subtle)',
                 borderRight: '1px solid var(--border-subtle)',
                 color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
                 fontSize: '12px',
-                fontWeight: isActive ? 500 : 400,
+                fontWeight: isActive ? 600 : 400,
                 cursor: 'pointer',
                 transition: 'all 0.15s ease',
-                position: 'relative'
+                position: 'relative',
+                boxShadow: isActive ? '0 -1px 4px rgba(0, 0, 0, 0.05)' : 'none'
               }}
               title={tab.title}
             >
@@ -82,13 +120,13 @@ export default function TabBar() {
                     animation: 'spin 0.8s linear infinite'
                   }}
                 />
-              ) : isIncognito ? (
-                <Shield size={14} color="#c084fc" />
+              ) : isIncog ? (
+                <Shield size={13} color="#c084fc" />
               ) : tab.favicon ? (
                 <img
                   src={tab.favicon}
                   alt=""
-                  style={{ width: '14px', height: '14px', borderRadius: '2px' }}
+                  style={{ width: '14px', height: '14px', borderRadius: '3px' }}
                   onError={(e) => { e.target.style.display = 'none'; }}
                 />
               ) : (
@@ -104,7 +142,7 @@ export default function TabBar() {
                   textOverflow: 'ellipsis'
                 }}
               >
-                {tab.title || (isIncognito ? 'Incognito' : 'New Tab')}
+                {tab.title || (isIncog ? 'Incognito' : 'New Tab')}
               </span>
 
               {/* Close Button */}
@@ -115,10 +153,10 @@ export default function TabBar() {
                   height: '18px',
                   padding: 0,
                   borderRadius: '50%',
-                  opacity: isActive ? 0.85 : 0.4
+                  opacity: isActive ? 0.9 : 0.4
                 }}
                 onClick={(e) => closeTab(tab.id, e)}
-                title="Close tab"
+                title="Close tab (Ctrl+W)"
               >
                 <X size={12} />
               </button>
@@ -131,20 +169,27 @@ export default function TabBar() {
           className="btn-icon no-drag"
           style={{ width: '28px', height: '28px', marginLeft: '4px' }}
           onClick={() => addTab()}
-          title="New Tab"
+          title="New Tab (Ctrl+T)"
         >
           <Plus size={16} />
         </button>
 
-        {/* New Incognito Tab Button */}
-        <button
-          className="btn-icon no-drag"
-          style={{ width: '28px', height: '28px' }}
-          onClick={() => addTab({ isIncognito: true })}
-          title="New Incognito Tab"
-        >
-          <Shield size={15} color="#c084fc" />
-        </button>
+        {/* New Incognito Window Button (Opens separate browser window!) */}
+        {!isIncognitoWindow && (
+          <button
+            className="btn-icon no-drag"
+            style={{
+              width: '28px',
+              height: '28px',
+              background: 'rgba(192, 132, 252, 0.1)',
+              borderRadius: '6px'
+            }}
+            onClick={() => openIncognitoBrowser()}
+            title="Open Separate Incognito Window (Ctrl+Shift+N)"
+          >
+            <Shield size={14} color="#c084fc" />
+          </button>
+        )}
       </div>
 
       {/* Desktop Window Controls */}

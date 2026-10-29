@@ -31,7 +31,7 @@ export default function HistoryModal() {
         left: 0,
         right: 0,
         bottom: 0,
-        backgroundColor: 'rgba(0, 0, 0, 0.7)',
+        backgroundColor: 'var(--bg-modal-backdrop)',
         backdropFilter: 'blur(8px)',
         display: 'flex',
         alignItems: 'center',
@@ -49,7 +49,7 @@ export default function HistoryModal() {
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
-          boxShadow: 'var(--shadow-lg), 0 0 30px rgba(0, 0, 0, 0.8)'
+          boxShadow: 'var(--shadow-modal)'
         }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -140,12 +140,12 @@ export default function HistoryModal() {
                     justifyContent: 'space-between',
                     padding: '8px 12px',
                     borderRadius: '8px',
-                    background: 'rgba(30, 41, 59, 0.3)',
+                    background: 'var(--bg-card)',
                     border: '1px solid var(--border-subtle)',
                     transition: 'all 0.15s ease'
                   }}
-                  onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(30, 41, 59, 0.6)'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(30, 41, 59, 0.3)'; }}
+                  onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--bg-card-hover)'; e.currentTarget.style.borderColor = 'var(--border-accent)'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.background = 'var(--bg-card)'; e.currentTarget.style.borderColor = 'var(--border-subtle)'; }}
                 >
                   <div
                     onClick={() => {

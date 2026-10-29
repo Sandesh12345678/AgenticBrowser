@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getProfiles, createProfile, switchProfile } from '../services/store.js';
+import { getProfiles, createProfile, updateProfile, deleteProfile, switchProfile } from '../services/store.js';
 
 const router = Router();
 
@@ -27,6 +27,27 @@ router.post('/', async (req, res) => {
   }
 });
 
+// PUT /api/profiles/:id
+router.put('/:id', async (req, res) => {
+  try {
+    const updated = await updateProfile(req.params.id, req.body);
+    if (!updated) return res.status(404).json({ success: false, message: 'Profile not found' });
+    res.json({ success: true, data: updated });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// DELETE /api/profiles/:id
+router.delete('/:id', async (req, res) => {
+  try {
+    const result = await deleteProfile(req.params.id);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+});
+
 // POST /api/profiles/switch
 router.post('/switch', async (req, res) => {
   try {
@@ -40,3 +61,4 @@ router.post('/switch', async (req, res) => {
 });
 
 export default router;
+

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getBookmarks, addBookmark, deleteBookmark } from '../services/store.js';
+import { getBookmarks, addBookmark, updateBookmark, deleteBookmark } from '../services/store.js';
 
 const router = Router();
 
@@ -28,6 +28,17 @@ router.post('/', async (req, res) => {
   }
 });
 
+// PUT /api/bookmarks/:id
+router.put('/:id', async (req, res) => {
+  try {
+    const updated = await updateBookmark(req.params.id, req.body);
+    if (!updated) return res.status(404).json({ success: false, message: 'Bookmark not found' });
+    res.json({ success: true, data: updated });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
 // DELETE /api/bookmarks/:id
 router.delete('/:id', async (req, res) => {
   try {
@@ -39,3 +50,4 @@ router.delete('/:id', async (req, res) => {
 });
 
 export default router;
+

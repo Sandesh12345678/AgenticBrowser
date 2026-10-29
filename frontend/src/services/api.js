@@ -62,8 +62,39 @@ class ApiService {
     });
   }
 
+  async updateBookmark(id, data) {
+    return this.request(`/bookmarks/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data)
+    });
+  }
+
   async deleteBookmark(id) {
     return this.request(`/bookmarks/${id}`, { method: 'DELETE' });
+  }
+
+  // Shortcuts
+  async getShortcuts(profileId) {
+    const params = profileId ? `?profileId=${profileId}` : '';
+    return this.request(`/shortcuts${params}`);
+  }
+
+  async addShortcut(data) {
+    return this.request('/shortcuts', {
+      method: 'POST',
+      body: JSON.stringify(data)
+    });
+  }
+
+  async updateShortcut(id, data) {
+    return this.request(`/shortcuts/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data)
+    });
+  }
+
+  async deleteShortcut(id) {
+    return this.request(`/shortcuts/${id}`, { method: 'DELETE' });
   }
 
   // Settings
@@ -88,6 +119,19 @@ class ApiService {
     return this.request('/profiles', {
       method: 'POST',
       body: JSON.stringify({ name, avatar_url })
+    });
+  }
+
+  async updateProfile(id, data) {
+    return this.request(`/profiles/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data)
+    });
+  }
+
+  async deleteProfile(id) {
+    return this.request(`/profiles/${id}`, {
+      method: 'DELETE'
     });
   }
 

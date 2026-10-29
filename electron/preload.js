@@ -23,5 +23,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   platform: process.platform,
 
   // App version & info
-  getAppVersion: () => ipcRenderer.invoke('get-app-version')
+  getAppVersion: () => ipcRenderer.invoke('get-app-version'),
+
+  // Separate Incognito Browser Window
+  openIncognitoWindow: () => ipcRenderer.invoke('open-incognito-window')
 });

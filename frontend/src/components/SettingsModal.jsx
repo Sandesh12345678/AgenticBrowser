@@ -72,7 +72,7 @@ export default function SettingsModal() {
         left: 0,
         right: 0,
         bottom: 0,
-        backgroundColor: 'rgba(0, 0, 0, 0.7)',
+        backgroundColor: 'var(--bg-modal-backdrop)',
         backdropFilter: 'blur(8px)',
         display: 'flex',
         alignItems: 'center',
@@ -89,7 +89,7 @@ export default function SettingsModal() {
           borderRadius: '16px',
           display: 'flex',
           overflow: 'hidden',
-          boxShadow: 'var(--shadow-lg), 0 0 30px rgba(0, 0, 0, 0.8)'
+          boxShadow: 'var(--shadow-modal)'
         }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -97,7 +97,7 @@ export default function SettingsModal() {
         <div
           style={{
             width: '230px',
-            background: 'rgba(15, 23, 42, 0.95)',
+            background: 'var(--bg-chrome)',
             borderRight: '1px solid var(--border-subtle)',
             padding: '24px 12px',
             display: 'flex',
@@ -274,10 +274,10 @@ export default function SettingsModal() {
 
                 <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '16px' }}>
                   <div style={{ fontSize: '13px', fontWeight: 500, color: 'var(--text-primary)', marginBottom: '8px' }}>
-                    Incognito & Session Isolation
+                    Separate Incognito Window & Storage Isolation
                   </div>
                   <p style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: '1.5' }}>
-                    Private tabs run in strict in-memory partitions (<code>partition: in-memory-incognito</code>). History is never saved to PostgreSQL/Supabase, and cookies vanish on tab close.
+                    Incognito opens in an independent browser window running on an ephemeral in-memory session (<code>partition: incognito_*</code>). History is strictly not recorded, and cookies/cache vanish when the window closes.
                   </p>
                 </div>
               </div>

@@ -108,7 +108,7 @@ export default function SidePanel() {
       style={{
         width: '360px',
         height: '100%',
-        background: 'rgba(15, 23, 42, 0.96)',
+        background: 'var(--bg-glass)',
         backdropFilter: 'blur(20px)',
         borderLeft: '1px solid var(--border-medium)',
         display: 'flex',
@@ -164,7 +164,7 @@ export default function SidePanel() {
       <div
         style={{
           padding: '10px 14px',
-          background: 'rgba(30, 41, 59, 0.5)',
+          background: 'var(--bg-card)',
           borderBottom: '1px solid var(--border-subtle)',
           display: 'flex',
           flexDirection: 'column',
@@ -193,7 +193,7 @@ export default function SidePanel() {
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          background: 'rgba(15, 23, 42, 0.6)'
+          background: 'var(--bg-chrome)'
         }}
       >
         {steps.map(s => {

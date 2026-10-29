@@ -10,6 +10,7 @@ import historyRoutes from './routes/history.js';
 import bookmarksRoutes from './routes/bookmarks.js';
 import settingsRoutes from './routes/settings.js';
 import profilesRoutes from './routes/profiles.js';
+import shortcutsRoutes from './routes/shortcuts.js';
 import { isSupabaseConfigured } from './config/supabase.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -32,6 +33,7 @@ app.use('/api/history', historyRoutes);
 app.use('/api/bookmarks', bookmarksRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use('/api/profiles', profilesRoutes);
+app.use('/api/shortcuts', shortcutsRoutes);
 
 // Health & System Info
 app.get('/api/health', (req, res) => {

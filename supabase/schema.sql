@@ -55,16 +55,29 @@ CREATE TABLE IF NOT EXISTS public.browser_settings (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- 5. Dynamic Shortcuts Table
+CREATE TABLE IF NOT EXISTS public.shortcuts (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    profile_id UUID REFERENCES public.profiles(id) ON DELETE CASCADE,
+    title VARCHAR(100) NOT NULL,
+    url TEXT NOT NULL,
+    color VARCHAR(30) DEFAULT '#6366f1',
+    icon_letter VARCHAR(10) DEFAULT '',
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
 -- Indexes for lightning fast searching and filtering
 CREATE INDEX IF NOT EXISTS idx_history_profile_time ON public.browser_history(profile_id, visited_at DESC);
 CREATE INDEX IF NOT EXISTS idx_history_url ON public.browser_history(url);
 CREATE INDEX IF NOT EXISTS idx_bookmarks_profile ON public.bookmarks(profile_id);
+CREATE INDEX IF NOT EXISTS idx_shortcuts_profile ON public.shortcuts(profile_id);
 
 -- Row Level Security (RLS) setup
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.browser_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.bookmarks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.browser_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.shortcuts ENABLE ROW LEVEL SECURITY;
 
 -- Allow public access for local desktop client or anon key (can be tightened with auth.uid() in production)
 CREATE POLICY "Allow select on profiles" ON public.profiles FOR SELECT USING (true);
@@ -75,6 +88,7 @@ CREATE POLICY "Allow delete on profiles" ON public.profiles FOR DELETE USING (tr
 CREATE POLICY "Allow all on browser_history" ON public.browser_history FOR ALL USING (true);
 CREATE POLICY "Allow all on bookmarks" ON public.bookmarks FOR ALL USING (true);
 CREATE POLICY "Allow all on browser_settings" ON public.browser_settings FOR ALL USING (true);
+CREATE POLICY "Allow all on shortcuts" ON public.shortcuts FOR ALL USING (true);
 
 -- Insert a default profile and settings for instant out-of-the-box usage
 INSERT INTO public.profiles (id, name, avatar_url, is_active)
@@ -93,3 +107,17 @@ VALUES
 ('00000000-0000-0000-0000-000000000001', 'Wikipedia', 'https://www.wikipedia.org', 'https://en.wikipedia.org/static/favicon/wikipedia.ico'),
 ('00000000-0000-0000-0000-000000000001', 'YouTube', 'https://www.youtube.com', 'https://www.youtube.com/favicon.ico')
 ON CONFLICT DO NOTHING;
+
+-- Default sample shortcuts
+INSERT INTO public.shortcuts (profile_id, title, url, color, icon_letter)
+VALUES
+('00000000-0000-0000-0000-000000000001', 'Google', 'https://www.google.com', '#4285F4', 'G'),
+('00000000-0000-0000-0000-000000000001', 'GitHub', 'https://github.com', '#24292e', 'GH'),
+('00000000-0000-0000-0000-000000000001', 'YouTube', 'https://www.youtube.com', '#FF0000', 'YT'),
+('00000000-0000-0000-0000-000000000001', 'Supabase', 'https://supabase.com', '#3ECF8E', 'SB'),
+('00000000-0000-0000-0000-000000000001', 'Wikipedia', 'https://www.wikipedia.org', '#555555', 'W'),
+('00000000-0000-0000-0000-000000000001', 'ChatGPT', 'https://chatgpt.com', '#10a37f', 'AI'),
+('00000000-0000-0000-0000-000000000001', 'Reddit', 'https://reddit.com', '#FF4500', 'R'),
+('00000000-0000-0000-0000-000000000001', 'arXiv Papers', 'https://arxiv.org', '#B31B1B', 'AX')
+ON CONFLICT DO NOTHING;
+

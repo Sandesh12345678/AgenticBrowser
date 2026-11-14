@@ -20,14 +20,20 @@ import {
   Moon,
   Copy,
   Check,
-  X
+  X,
+  ZoomIn,
+  ZoomOut,
+  Maximize2
 } from 'lucide-react';
 
 export default function NavigationBar() {
   const {
     activeTab,
+    activeTabId,
     navigateTo,
     reloadTab,
+    updateTab,
+    webviewRefs,
     goBack,
     goForward,
     goHome,
@@ -53,10 +59,14 @@ export default function NavigationBar() {
   const [isFocused, setIsFocused] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [zoomLevel, setZoomLevel] = useState(0); // 0 = 100%
   const omniboxRef = useRef(null);
 
-  // Active profile object
-  const activeProfile = profiles.find(p => p.id === activeProfileId) || profiles[0] || { name: 'Default' };
+  // Private tab detection
+  const isPrivate = isIncognitoWindow || !!activeTab?.isIncognito;
+
+  // Active profile object (strictly null in private tabs / incognito windows)
+  const activeProfile = isPrivate ? null : (profiles.find(p => p.id === activeProfileId) || profiles[0] || null);
 
   // Keep input in sync with active tab URL when tab changes or navigates
   useEffect(() => {
@@ -75,6 +85,26 @@ export default function NavigationBar() {
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  // Zoom level handlers
+  const handleZoomIn = () => {
+    const newLevel = Math.min(zoomLevel + 1, 5);
+    setZoomLevel(newLevel);
+    window.electronAPI?.setZoomLevel?.(newLevel);
+  };
+
+  const handleZoomOut = () => {
+    const newLevel = Math.max(zoomLevel - 1, -5);
+    setZoomLevel(newLevel);
+    window.electronAPI?.setZoomLevel?.(newLevel);
+  };
+
+  const handleZoomReset = () => {
+    setZoomLevel(0);
+    window.electronAPI?.setZoomLevel?.(0);
+  };
+
+  const zoomPercent = Math.round(100 * Math.pow(1.2, zoomLevel));
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter') {
@@ -125,7 +155,7 @@ export default function NavigationBar() {
           className="btn-icon"
           onClick={() => goBack()}
           disabled={!activeTab?.canGoBack}
-          title="Click to go back (Alt+Left)"
+          title="Go back (Alt+Left)"
         >
           <ArrowLeft size={16} />
         </button>
@@ -133,16 +163,24 @@ export default function NavigationBar() {
           className="btn-icon"
           onClick={() => goForward()}
           disabled={!activeTab?.canGoForward}
-          title="Click to go forward (Alt+Right)"
+          title="Go forward (Alt+Right)"
         >
           <ArrowRight size={16} />
         </button>
         <button
           className="btn-icon"
-          onClick={() => reloadTab()}
-          title="Reload this page (Ctrl+R)"
+          onClick={() => {
+            if (activeTab?.isLoading) {
+              const webview = webviewRefs?.current?.[activeTabId];
+              if (webview) webview.stop?.();
+              updateTab(activeTabId, { isLoading: false });
+            } else {
+              reloadTab();
+            }
+          }}
+          title={activeTab?.isLoading ? 'Stop loading (Escape)' : 'Reload this page (Ctrl+R)'}
         >
-          <RotateCw size={15} className={activeTab?.isLoading ? 'animate-spin' : ''} />
+          {activeTab?.isLoading ? <X size={15} /> : <RotateCw size={15} />}
         </button>
         <button
           className="btn-icon"
@@ -343,6 +381,60 @@ export default function NavigationBar() {
           <Trash2 size={15} />
         </button>
 
+        {/* Zoom Controls */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            background: 'var(--bg-card)',
+            borderRadius: '12px',
+            border: '1px solid var(--border-subtle)',
+            padding: '1px 4px',
+            gap: '2px'
+          }}
+        >
+          <button
+            className="btn-icon"
+            style={{ width: '22px', height: '22px' }}
+            onClick={handleZoomOut}
+            title="Zoom Out (Ctrl -)"
+          >
+            <ZoomOut size={13} />
+          </button>
+          <button
+            onClick={handleZoomReset}
+            style={{
+              background: 'transparent',
+              border: 'none',
+              color: 'var(--text-secondary)',
+              fontSize: '11px',
+              fontWeight: 600,
+              cursor: 'pointer',
+              padding: '0 2px'
+            }}
+            title="Reset Zoom (Ctrl 0)"
+          >
+            {zoomPercent}%
+          </button>
+          <button
+            className="btn-icon"
+            style={{ width: '22px', height: '22px' }}
+            onClick={handleZoomIn}
+            title="Zoom In (Ctrl +)"
+          >
+            <ZoomIn size={13} />
+          </button>
+        </div>
+
+        {/* Fullscreen Toggle */}
+        <button
+          className="btn-icon"
+          onClick={() => window.electronAPI?.toggleFullscreen?.()}
+          title="Toggle Fullscreen (F11)"
+        >
+          <Maximize2 size={14} />
+        </button>
+
         {/* 1-Click Dark/Light Mode Theme Toggle */}
         <button
           className="btn-icon"
@@ -370,45 +462,70 @@ export default function NavigationBar() {
           </button>
         )}
 
-        {/* Dynamic Profile Badge & Switcher Button */}
-        <button
-          onClick={() => setIsProfileOpen(true)}
-          title={`Profile: ${activeProfile.name} (Click to manage)`}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            padding: '3px 10px',
-            height: '28px',
-            borderRadius: '14px',
-            background: 'var(--bg-card)',
-            border: '1px solid var(--border-medium)',
-            color: 'var(--text-primary)',
-            fontSize: '11px',
-            fontWeight: 600,
-            cursor: 'pointer',
-            transition: 'all 0.15s ease'
-          }}
-        >
+        {/* Dynamic Profile Badge or Private Tab Indicator (Strictly NO profile for private tab) */}
+        {isPrivate ? (
           <div
             style={{
-              width: '18px',
-              height: '18px',
-              borderRadius: '50%',
-              background: 'var(--accent-primary)',
-              color: '#fff',
               display: 'flex',
               alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: '10px'
+              gap: '6px',
+              padding: '3px 10px',
+              height: '28px',
+              borderRadius: '14px',
+              background: 'rgba(192, 132, 252, 0.12)',
+              border: '1px solid rgba(192, 132, 252, 0.3)',
+              color: '#d8b4fe',
+              fontSize: '11px',
+              fontWeight: 600,
+              userSelect: 'none'
             }}
+            title="Private tab: No profile, history, or cookies are stored"
           >
-            {activeProfile.name.charAt(0).toUpperCase()}
+            <Shield size={13} color="#c084fc" />
+            <span>Incognito</span>
           </div>
-          <span style={{ maxWidth: '80px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {activeProfile.name}
-          </span>
-        </button>
+        ) : (
+          activeProfile && (
+            <button
+              onClick={() => setIsProfileOpen(true)}
+              title={`Profile: ${activeProfile.name} (Click to manage)`}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '3px 10px',
+                height: '28px',
+                borderRadius: '14px',
+                background: 'var(--bg-card)',
+                border: '1px solid var(--border-medium)',
+                color: 'var(--text-primary)',
+                fontSize: '11px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                transition: 'all 0.15s ease'
+              }}
+            >
+              <div
+                style={{
+                  width: '18px',
+                  height: '18px',
+                  borderRadius: '50%',
+                  background: activeProfile.avatar_url && activeProfile.avatar_url.startsWith('#') ? activeProfile.avatar_url : 'var(--accent-primary)',
+                  color: '#fff',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: '10px'
+                }}
+              >
+                {activeProfile.name?.charAt(0).toUpperCase() || 'P'}
+              </div>
+              <span style={{ maxWidth: '80px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {activeProfile.name}
+              </span>
+            </button>
+          )
+        )}
 
         {/* Settings */}
         <button

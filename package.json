@@ -4,13 +4,16 @@
   "description": "Autonomous Agentic Web Browser built with PERN Architecture and Electron.js",
   "main": "electron/main.js",
   "scripts": {
+    "clean:ports": "node scripts/clean-ports.js",
+    "predev": "node scripts/clean-ports.js",
     "dev:backend": "npm --prefix backend run dev",
     "dev:frontend": "npm --prefix frontend run dev",
-    "dev:electron": "wait-on tcp:5173 && electron .",
+    "dev:electron": "wait-on http://127.0.0.1:5173 && electron . --dev",
     "dev": "concurrently -k -n \"BACKEND,FRONTEND,ELECTRON\" -c \"cyan,magenta,yellow\" \"npm run dev:backend\" \"npm run dev:frontend\" \"npm run dev:electron\"",
     "build:frontend": "npm --prefix frontend run build",
     "build": "npm run build:frontend",
-    "start": "electron .",
+    "start": "npm run build:frontend && electron .",
+    "electron": "electron .",
     "install:all": "npm install && npm --prefix backend install && npm --prefix frontend install"
   },
   "keywords": [

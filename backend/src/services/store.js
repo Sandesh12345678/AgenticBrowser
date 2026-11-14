@@ -15,40 +15,7 @@ const localStore = {
   ],
   activeProfileId: DEFAULT_PROFILE_ID,
   history: [],
-  bookmarks: [
-    {
-      id: 'b-1',
-      profile_id: DEFAULT_PROFILE_ID,
-      title: 'Google',
-      url: 'https://www.google.com',
-      favicon_url: 'https://www.google.com/favicon.ico',
-      folder: 'Bookmarks Bar'
-    },
-    {
-      id: 'b-2',
-      profile_id: DEFAULT_PROFILE_ID,
-      title: 'GitHub',
-      url: 'https://github.com',
-      favicon_url: 'https://github.githubassets.com/favicons/favicon.svg',
-      folder: 'Bookmarks Bar'
-    },
-    {
-      id: 'b-3',
-      profile_id: DEFAULT_PROFILE_ID,
-      title: 'Wikipedia',
-      url: 'https://www.wikipedia.org',
-      favicon_url: 'https://en.wikipedia.org/static/favicon/wikipedia.ico',
-      folder: 'Bookmarks Bar'
-    },
-    {
-      id: 'b-4',
-      profile_id: DEFAULT_PROFILE_ID,
-      title: 'YouTube',
-      url: 'https://www.youtube.com',
-      favicon_url: 'https://www.youtube.com/favicon.ico',
-      folder: 'Bookmarks Bar'
-    }
-  ],
+  bookmarks: [],
   settings: {
     [DEFAULT_PROFILE_ID]: {
       profile_id: DEFAULT_PROFILE_ID,
@@ -63,16 +30,7 @@ const localStore = {
       gemini_api_key: ''
     }
   },
-  shortcuts: [
-    { id: 's-1', profile_id: DEFAULT_PROFILE_ID, title: 'Google', url: 'https://www.google.com', color: '#4285F4', icon_letter: 'G' },
-    { id: 's-2', profile_id: DEFAULT_PROFILE_ID, title: 'GitHub', url: 'https://github.com', color: '#24292e', icon_letter: 'GH' },
-    { id: 's-3', profile_id: DEFAULT_PROFILE_ID, title: 'YouTube', url: 'https://www.youtube.com', color: '#FF0000', icon_letter: 'YT' },
-    { id: 's-4', profile_id: DEFAULT_PROFILE_ID, title: 'Supabase', url: 'https://supabase.com', color: '#3ECF8E', icon_letter: 'SB' },
-    { id: 's-5', profile_id: DEFAULT_PROFILE_ID, title: 'Wikipedia', url: 'https://www.wikipedia.org', color: '#555555', icon_letter: 'W' },
-    { id: 's-6', profile_id: DEFAULT_PROFILE_ID, title: 'ChatGPT', url: 'https://chatgpt.com', color: '#10a37f', icon_letter: 'AI' },
-    { id: 's-7', profile_id: DEFAULT_PROFILE_ID, title: 'Reddit', url: 'https://reddit.com', color: '#FF4500', icon_letter: 'R' },
-    { id: 's-8', profile_id: DEFAULT_PROFILE_ID, title: 'arXiv Papers', url: 'https://arxiv.org', color: '#B31B1B', icon_letter: 'AX' }
-  ]
+  shortcuts: []
 };
 
 function normalizeProfileId(id) {
@@ -120,7 +78,15 @@ export async function getHistory(profileId, searchQuery = '', limit = 100) {
 
 export async function addHistory(item) {
   const profile_id = normalizeProfileId(item.profile_id || localStore.activeProfileId);
-  
+
+  // Dedup: skip if same URL visited within 30 seconds for same profile
+  const recentEntry = localStore.history.find(h => 
+    h.profile_id === profile_id && 
+    h.url === item.url && 
+    (Date.now() - new Date(h.visited_at).getTime()) < 30000
+  );
+  if (recentEntry) return recentEntry;
+
   if (isSupabaseConfigured) {
     try {
       const { data, error } = await supabase.from('browser_history').insert([{
@@ -441,21 +407,7 @@ export async function getShortcuts(profileId) {
     }
   }
 
-  let list = localStore.shortcuts.filter(s => !targetProfileId || s.profile_id === targetProfileId);
-  // If user has no shortcuts for this profile, provide sensible defaults
-  if (list.length === 0 && targetProfileId) {
-    const defaults = [
-      { id: 's-' + Date.now() + '-1', profile_id: targetProfileId, title: 'Google', url: 'https://www.google.com', color: '#4285F4', icon_letter: 'G' },
-      { id: 's-' + Date.now() + '-2', profile_id: targetProfileId, title: 'GitHub', url: 'https://github.com', color: '#24292e', icon_letter: 'GH' },
-      { id: 's-' + Date.now() + '-3', profile_id: targetProfileId, title: 'YouTube', url: 'https://www.youtube.com', color: '#FF0000', icon_letter: 'YT' },
-      { id: 's-' + Date.now() + '-4', profile_id: targetProfileId, title: 'Supabase', url: 'https://supabase.com', color: '#3ECF8E', icon_letter: 'SB' },
-      { id: 's-' + Date.now() + '-5', profile_id: targetProfileId, title: 'Wikipedia', url: 'https://www.wikipedia.org', color: '#555555', icon_letter: 'W' },
-      { id: 's-' + Date.now() + '-6', profile_id: targetProfileId, title: 'ChatGPT', url: 'https://chatgpt.com', color: '#10a37f', icon_letter: 'AI' }
-    ];
-    localStore.shortcuts.push(...defaults);
-    return defaults;
-  }
-  return list;
+  return localStore.shortcuts.filter(s => !targetProfileId || s.profile_id === targetProfileId);
 }
 
 export async function addShortcut(item) {

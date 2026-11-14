@@ -11,14 +11,15 @@ export const SEARCH_ENGINES = {
 };
 
 export function BrowserProvider({ children }) {
-  // Check if current window is running as an Incognito Browser Window
-  const isIncognitoWindow = typeof window !== 'undefined' && window.location.search.includes('incognito=true');
+  // Parse query parameters (supports multi-profile window isolation and incognito window)
+  const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
+  const isIncognitoWindow = urlParams.get('incognito') === 'true';
+  const profileIdFromUrl = urlParams.get('profileId');
+  const profileNameFromUrl = urlParams.get('profileName');
 
   // Profiles & Auth
-  const [profiles, setProfiles] = useState([
-    { id: '00000000-0000-0000-0000-000000000001', name: 'Primary Profile', avatar_url: '', is_active: true }
-  ]);
-  const [activeProfileId, setActiveProfileId] = useState('00000000-0000-0000-0000-000000000001');
+  const [profiles, setProfiles] = useState([]);
+  const [activeProfileId, setActiveProfileId] = useState(profileIdFromUrl || null);
   const [user, setUser] = useState(null);
 
   // Settings
@@ -74,21 +75,74 @@ export function BrowserProvider({ children }) {
     document.documentElement.setAttribute('data-theme', currentTheme);
   }, [settings.theme, isIncognitoWindow]);
 
+  // Sync window document title (Strictly NO profile for private tab or incognito window)
+  useEffect(() => {
+    if (isIncognitoWindow || activeTab?.isIncognito) {
+      document.title = 'AI-Browser (Incognito)';
+      return;
+    }
+    const prof = profiles.find(p => p.id === activeProfileId);
+    if (prof) {
+      document.title = `AI-Browser - ${prof.name}`;
+    } else {
+      document.title = 'AI-Browser';
+    }
+  }, [activeProfileId, profiles, isIncognitoWindow, activeTab?.isIncognito]);
+
   // Initial load from backend API
   useEffect(() => {
     async function initData() {
+      // Private / Incognito window must NOT have any profile attached!
+      if (isIncognitoWindow) {
+        setActiveProfileId(null);
+        setProfiles([]);
+        setBookmarks([]);
+        setHistory([]);
+        setShortcuts([]);
+        setSettings(prev => ({
+          ...prev,
+          theme: 'incognito'
+        }));
+        return;
+      }
+
       try {
-        const [profRes, setRes, bkmRes, hisRes, scRes] = await Promise.allSettled([
-          api.getProfiles(),
-          api.getSettings(activeProfileId),
-          api.getBookmarks(activeProfileId),
-          api.getHistory(activeProfileId),
-          api.getShortcuts(activeProfileId)
+        // Step 1: Load profiles first
+        const profRes = await api.getProfiles().catch(() => null);
+        let resolvedProfileId = profileIdFromUrl || '00000000-0000-0000-0000-000000000001';
+        
+        if (profRes?.data && profRes.data.length > 0) {
+          setProfiles(profRes.data);
+          if (profileIdFromUrl) {
+            const matchingProfile = profRes.data.find(p => p.id === profileIdFromUrl);
+            if (matchingProfile) {
+              resolvedProfileId = matchingProfile.id;
+            }
+          } else {
+            const activeProfile = profRes.data.find(p => p.is_active) || profRes.data[0];
+            if (activeProfile) {
+              resolvedProfileId = activeProfile.id;
+            }
+          }
+        } else {
+          const fallbackProfile = {
+            id: resolvedProfileId,
+            name: profileNameFromUrl || 'Default',
+            is_active: true
+          };
+          setProfiles([fallbackProfile]);
+        }
+        
+        setActiveProfileId(resolvedProfileId);
+
+        // Step 2: Load profile-specific data
+        const [setRes, bkmRes, hisRes, scRes] = await Promise.allSettled([
+          api.getSettings(resolvedProfileId),
+          api.getBookmarks(resolvedProfileId),
+          api.getHistory(resolvedProfileId),
+          api.getShortcuts(resolvedProfileId)
         ]);
 
-        if (profRes.status === 'fulfilled' && profRes.value?.data) {
-          setProfiles(profRes.value.data);
-        }
         if (setRes.status === 'fulfilled' && setRes.value?.data) {
           setSettings(prev => ({
             ...prev,
@@ -105,12 +159,27 @@ export function BrowserProvider({ children }) {
         if (scRes.status === 'fulfilled' && scRes.value?.data) {
           setShortcuts(scRes.value.data);
         }
+
+        // Step 3: Restore auth session
+        const token = localStorage.getItem('nexus_auth_token');
+        if (token) {
+          try {
+            const userRes = await api.getCurrentUser();
+            if (userRes?.authenticated && userRes.user) {
+              setUser(userRes.user);
+            } else {
+              localStorage.removeItem('nexus_auth_token');
+            }
+          } catch {
+            localStorage.removeItem('nexus_auth_token');
+          }
+        }
       } catch (err) {
         console.warn('Initial data load error:', err);
       }
     }
     initData();
-  }, [activeProfileId, isIncognitoWindow]);
+  }, [isIncognitoWindow]);
 
   // Format search or URL
   const formatUrlOrQuery = (input, engine = settings.search_engine) => {
@@ -134,6 +203,17 @@ export function BrowserProvider({ children }) {
       window.electronAPI.openIncognitoWindow();
     } else {
       window.open(window.location.origin + '?incognito=true', '_blank', 'width=1280,height=840');
+    }
+  };
+
+  // Open separate profile browser window (Chrome-style window isolation)
+  const openProfileInSeparateBrowser = async (profileId, profileName) => {
+    if (window.electronAPI?.openProfileWindow) {
+      return await window.electronAPI.openProfileWindow(profileId, profileName);
+    } else {
+      const url = `${window.location.origin}?profileId=${encodeURIComponent(profileId)}&profileName=${encodeURIComponent(profileName || '')}`;
+      window.open(url, `_blank_profile_${profileId}`, 'width=1280,height=840');
+      return { success: true };
     }
   };
 
@@ -240,6 +320,49 @@ export function BrowserProvider({ children }) {
   const goHome = (tabId = activeTabId) => {
     navigateTo(settings.home_page_url || 'about:blank', tabId);
   };
+
+  // Browser keyboard shortcuts
+  useEffect(() => {
+    function handleKeyDown(e) {
+      const isMac = navigator.platform.includes('Mac');
+      const ctrlOrCmd = isMac ? e.metaKey : e.ctrlKey;
+
+      // Ctrl+T — New Tab
+      if (ctrlOrCmd && e.key === 't') {
+        e.preventDefault();
+        addTab();
+      }
+      // Ctrl+W — Close current tab
+      else if (ctrlOrCmd && e.key === 'w') {
+        e.preventDefault();
+        if (tabs.length > 0) closeTab(activeTabId);
+      }
+      // Ctrl+R or F5 — Reload
+      else if ((ctrlOrCmd && e.key === 'r') || e.key === 'F5') {
+        e.preventDefault();
+        reloadTab();
+      }
+      // Alt+Left — Back
+      else if (e.altKey && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goBack();
+      }
+      // Alt+Right — Forward
+      else if (e.altKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        goForward();
+      }
+      // Ctrl+L — Focus address bar
+      else if (ctrlOrCmd && e.key === 'l') {
+        e.preventDefault();
+        document.querySelector('input[type="text"].no-drag')?.focus();
+        document.querySelector('input[type="text"].no-drag')?.select();
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [tabs, activeTabId]);
 
   // History operations (strictly disabled in incognito)
   const logHistory = async (url, title, favicon) => {
@@ -378,8 +501,21 @@ export function BrowserProvider({ children }) {
     }
   };
 
-  // Dynamic Profile operations
-  const changeProfile = async (id) => {
+  // Dynamic Profile operations (Strictly disabled in private tab / incognito window)
+  const changeProfile = async (id, openSeparate = true) => {
+    if (isIncognitoWindow || activeTab?.isIncognito) {
+      console.warn('Private tabs and incognito windows have no profile');
+      return;
+    }
+    if (id === activeProfileId) return;
+
+    const target = profiles.find(p => p.id === id);
+    if (openSeparate && target) {
+      await openProfileInSeparateBrowser(target.id, target.name);
+      return;
+    }
+
+    // In-place switch fallback
     setActiveProfileId(id);
     setProfiles(prev => prev.map(p => ({ ...p, is_active: p.id === id })));
     try {
@@ -407,11 +543,16 @@ export function BrowserProvider({ children }) {
   };
 
   const createNewProfile = async (name, avatar_url = '') => {
+    if (isIncognitoWindow || activeTab?.isIncognito) {
+      console.warn('Cannot create profile in private browsing');
+      return;
+    }
     try {
       const res = await api.createProfile(name, avatar_url);
       if (res?.data) {
         setProfiles(prev => [...prev, res.data]);
-        await changeProfile(res.data.id);
+        // Chrome behavior: Every newly created profile opens in its own separate browser window!
+        await openProfileInSeparateBrowser(res.data.id, res.data.name);
         return res.data;
       }
     } catch (err) {
@@ -500,6 +641,7 @@ export function BrowserProvider({ children }) {
         profiles,
         activeProfileId,
         changeProfile,
+        openProfileInSeparateBrowser,
         createNewProfile,
         updateProfile,
         deleteProfile,

@@ -10,8 +10,15 @@ export default function TabBar() {
     addTab,
     closeTab,
     openIncognitoBrowser,
-    isIncognitoWindow
+    isIncognitoWindow,
+    profiles,
+    activeProfileId,
+    setIsProfileOpen
   } = useBrowser();
+
+  const activeTab = tabs.find(t => t.id === activeTabId) || tabs[0];
+  const isPrivate = isIncognitoWindow || !!activeTab?.isIncognito;
+  const activeProfile = isPrivate ? null : (profiles.find(p => p.id === activeProfileId) || null);
 
   const handleMinimize = () => window.electronAPI?.minimizeWindow();
   const handleMaximize = () => window.electronAPI?.maximizeWindow();
@@ -192,16 +199,62 @@ export default function TabBar() {
         )}
       </div>
 
-      {/* Desktop Window Controls */}
+      {/* Desktop Window Controls & Profile Avatar */}
       <div
         className="no-drag"
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: '2px',
+          gap: '4px',
           marginLeft: '8px'
         }}
       >
+        {/* Chrome-style profile button (Strictly hidden for private tab or incognito window) */}
+        {!isPrivate && activeProfile && (
+          <button
+            onClick={() => setIsProfileOpen(true)}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '2px 8px',
+              height: '26px',
+              borderRadius: '13px',
+              background: 'rgba(255, 255, 255, 0.07)',
+              border: '1px solid var(--border-subtle)',
+              color: 'var(--text-primary)',
+              fontSize: '11px',
+              fontWeight: 600,
+              cursor: 'pointer',
+              marginRight: '4px',
+              transition: 'all 0.15s ease'
+            }}
+            onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255, 255, 255, 0.12)'}
+            onMouseLeave={(e) => e.currentTarget.style.background = 'rgba(255, 255, 255, 0.07)'}
+            title={`Active Window Profile: ${activeProfile.name} (Click to manage profiles or open separate windows)`}
+          >
+            <div
+              style={{
+                width: '16px',
+                height: '16px',
+                borderRadius: '50%',
+                background: activeProfile.avatar_url && activeProfile.avatar_url.startsWith('#') ? activeProfile.avatar_url : 'var(--accent-primary)',
+                color: '#fff',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: '9px',
+                fontWeight: 700
+              }}
+            >
+              {activeProfile.name?.charAt(0)?.toUpperCase() || 'P'}
+            </div>
+            <span style={{ maxWidth: '80px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {activeProfile.name}
+            </span>
+          </button>
+        )}
+
         <button
           className="btn-icon"
           style={{ width: '28px', height: '26px' }}

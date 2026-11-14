@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useBrowser } from '../context/BrowserContext';
+import { api } from '../services/api';
 import {
   X,
   User,
@@ -11,7 +12,8 @@ import {
   Pencil,
   Trash2,
   Shield,
-  Palette
+  Palette,
+  ExternalLink
 } from 'lucide-react';
 
 const PROFILE_COLORS = [
@@ -32,13 +34,18 @@ export default function ProfileModal() {
     profiles,
     activeProfileId,
     changeProfile,
+    openProfileInSeparateBrowser,
     createNewProfile,
     updateProfile,
     deleteProfile,
     user,
     setUser,
-    setIsAuthOpen
+    setIsAuthOpen,
+    isIncognitoWindow,
+    activeTab
   } = useBrowser();
+
+  const isPrivate = isIncognitoWindow || !!activeTab?.isIncognito;
 
   const [newProfileName, setNewProfileName] = useState('');
   const [selectedColor, setSelectedColor] = useState('#6366f1');
@@ -50,7 +57,8 @@ export default function ProfileModal() {
   const [editColor, setEditColor] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
-  if (!isProfileOpen) return null;
+  // Strictly NO profile modal for private tabs or incognito windows
+  if (!isProfileOpen || isPrivate) return null;
 
   const handleCreate = async (e) => {
     e.preventDefault();
@@ -101,7 +109,12 @@ export default function ProfileModal() {
     }
   };
 
-  const handleSignOut = () => {
+  const handleSignOut = async () => {
+    try {
+      await api.signOut();
+    } catch (err) {
+      console.warn('Sign out error:', err);
+    }
     localStorage.removeItem('nexus_auth_token');
     setUser(null);
   };
@@ -369,16 +382,30 @@ export default function ProfileModal() {
                           {p.name}
                         </div>
                         <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
-                          {isActive ? 'Current Active Profile' : 'Click to switch'}
+                          {isActive ? 'Active in this Window' : 'Click to open in separate window'}
                         </div>
                       </div>
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      {isActive && (
+                      {isActive ? (
                         <span style={{ display: 'flex', alignItems: 'center', gap: '3px', fontSize: '11px', color: 'var(--accent-primary)', fontWeight: 600, marginRight: '4px' }}>
-                          <Check size={14} /> Active
+                          <Check size={14} /> This Window
                         </span>
+                      ) : (
+                        <button
+                          className="btn-secondary"
+                          style={{ padding: '3px 8px', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px' }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openProfileInSeparateBrowser(p.id, p.name);
+                            setIsProfileOpen(false);
+                          }}
+                          title="Open this profile in a separate browser window"
+                        >
+                          <ExternalLink size={11} />
+                          <span>Open Window</span>
+                        </button>
                       )}
 
                       {/* Edit Button */}

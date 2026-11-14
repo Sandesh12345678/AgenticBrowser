@@ -130,6 +130,16 @@ function WebviewItem({
       }
     };
 
+    const handleDidFailLoad = (e) => {
+      if (e.errorCode && e.errorCode !== -3) { // -3 is aborted navigation, ignore
+        updateTab(tab.id, {
+          isLoading: false,
+          title: 'Page Load Error',
+          loadError: { code: e.errorCode, description: e.errorDescription, url: e.validatedURL }
+        });
+      }
+    };
+
     webview.addEventListener('did-start-loading', handleDidStartLoading);
     webview.addEventListener('did-stop-loading', handleDidStopLoading);
     webview.addEventListener('page-title-updated', handlePageTitleUpdated);
@@ -137,6 +147,7 @@ function WebviewItem({
     webview.addEventListener('did-navigate', handleDidNavigate);
     webview.addEventListener('did-navigate-in-page', handleDidNavigateInPage);
     webview.addEventListener('new-window', handleNewWindow);
+    webview.addEventListener('did-fail-load', handleDidFailLoad);
 
     return () => {
       webview.removeEventListener('did-start-loading', handleDidStartLoading);
@@ -146,6 +157,7 @@ function WebviewItem({
       webview.removeEventListener('did-navigate', handleDidNavigate);
       webview.removeEventListener('did-navigate-in-page', handleDidNavigateInPage);
       webview.removeEventListener('new-window', handleNewWindow);
+      webview.removeEventListener('did-fail-load', handleDidFailLoad);
     };
   }, [tab.id, tab.isIncognito]);
 

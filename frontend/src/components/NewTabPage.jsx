@@ -301,7 +301,8 @@ export default function NewTabPage() {
         </div>
       </form>
 
-      {/* Dynamic Shortcuts Section */}
+      {/* Dynamic Shortcuts Section — Hidden in private tab / incognito window */}
+      {!isIncog ? (
       <div style={{ width: '100%', maxWidth: '820px', marginBottom: '36px' }}>
         <div
           style={{
@@ -521,6 +522,36 @@ export default function NewTabPage() {
           </div>
         </div>
       </div>
+      ) : (
+        <div
+          className="glass-panel animate-fade-in"
+          style={{
+            width: '100%',
+            maxWidth: '680px',
+            padding: '24px',
+            borderRadius: '16px',
+            marginBottom: '36px',
+            background: 'linear-gradient(135deg, rgba(30, 20, 50, 0.7), rgba(45, 20, 80, 0.4))',
+            border: '1px solid rgba(192, 132, 252, 0.25)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '12px'
+          }}
+        >
+          <div style={{ fontSize: '15px', fontWeight: 600, color: '#f3e8ff' }}>
+            Now you're browsing in private
+          </div>
+          <div style={{ fontSize: '13px', color: '#d8b4fe', lineHeight: '1.6' }}>
+            AI-Browser won't save the following information in this private tab:
+            <ul style={{ margin: '8px 0 0 18px', padding: 0, color: '#c084fc' }}>
+              <li>Your browsing history</li>
+              <li>Cookies and site data</li>
+              <li>Information entered in forms</li>
+              <li>Profiles or shortcuts (Strictly no profile is linked)</li>
+            </ul>
+          </div>
+        </div>
+      )}
 
       {/* Autonomous AI Architecture Badge Banner */}
       <div

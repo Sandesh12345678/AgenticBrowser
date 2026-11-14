@@ -152,20 +152,28 @@ DATABASE_URL=postgresql://postgres:your-db-password@db.your-project-id.supabase.
 
 ## 🖥️ Running the Application
 
-### Start Everything (Backend + Frontend + Electron)
+### Recommended: Start Everything in Development Mode (Backend + Frontend + Electron)
 In the root directory, run:
 ```bash
 npm run dev
 ```
-This runs `concurrently`:
+This automatically runs `concurrently`:
 1. Express Backend on `http://localhost:5000`
-2. Vite Frontend on `http://localhost:5173`
+2. Vite Frontend on `http://127.0.0.1:5173`
 3. Electron Desktop App once the frontend server is ready.
+
+### Production / Standalone Mode
+To run the pre-built desktop application directly:
+```bash
+npm start
+```
+*(Or `npm run build && electron .`)*
 
 ### Individual Commands
 - **Backend API only**: `npm run dev:backend`
 - **Frontend Web UI only**: `npm run dev:frontend`
 - **Electron Shell only**: `npm run dev:electron`
+- **Build Frontend**: `npm run build`
 
 ---
 

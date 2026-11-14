@@ -21,19 +21,9 @@ export default function SidePanel() {
   const [prompt, setPrompt] = useState('');
   const [logs, setLogs] = useState([
     {
-      time: '14:30',
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       type: 'system',
-      message: 'Nexus AI Agent Initialized (Google Gemini 2.0 Flash engine ready).'
-    },
-    {
-      time: '14:31',
-      type: 'info',
-      message: 'Connected to active Chromium session via Chrome DevTools Protocol (CDP).'
-    },
-    {
-      time: '14:32',
-      type: 'info',
-      message: 'Accessibility (AX) Tree parser armed (up to 80% token reduction).'
+      message: 'AI Co-Pilot ready. Enter a Gemini API key in Settings → AI Co-Pilot to enable autonomous actions.'
     }
   ]);
   const [isRunning, setIsRunning] = useState(false);
@@ -41,59 +31,97 @@ export default function SidePanel() {
 
   if (!isSidePanelOpen) return null;
 
-  const handleSend = (e) => {
+  const handleSend = async (e) => {
     e.preventDefault();
     if (!prompt.trim()) return;
 
     const userMsg = prompt.trim();
     setPrompt('');
+
+    const now = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    // Add user message to logs
+    setLogs(prev => [...prev, { time: now(), type: 'user', message: userMsg }]);
+
+    // Check for Gemini API key
+    const apiKey = settings?.gemini_api_key;
+    if (!apiKey || !apiKey.startsWith('AIza')) {
+      setLogs(prev => [...prev, {
+        time: now(),
+        type: 'error',
+        message: 'No Gemini API key configured. Go to Settings → AI Co-Pilot and enter your Google Gemini API key.'
+      }]);
+      return;
+    }
+
     setIsRunning(true);
     setCurrentStep('observe');
 
-    // Add user intent to logs
-    setLogs(prev => [
-      ...prev,
-      { time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), type: 'user', message: userMsg }
-    ]);
+    // Build context from active tab
+    const pageContext = activeTab
+      ? `Current page: "${activeTab.title}" at ${activeTab.url}`
+      : 'No active page loaded.';
 
-    // Simulated ReAct loop cycle demonstration for Phase 1 UI preview
-    setTimeout(() => {
-      setCurrentStep('reason');
-      setLogs(prev => [
-        ...prev,
+    setLogs(prev => [...prev, {
+      time: now(),
+      type: 'agent',
+      message: `[Observe] Reading page context: ${pageContext}`
+    }]);
+
+    setCurrentStep('reason');
+
+    try {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
         {
-          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          type: 'agent',
-          message: `[Observe] Analyzing page elements and accessibility tree for "${activeTab?.title || 'Active Tab'}"...`
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{
+              parts: [{
+                text: `You are an autonomous browser AI assistant. The user is currently viewing: ${pageContext}\n\nUser instruction: ${userMsg}\n\nRespond with a concise action plan or answer. Keep it short and actionable.`
+              }]
+            }],
+            generationConfig: {
+              maxOutputTokens: 512,
+              temperature: 0.7
+            }
+          })
         }
-      ]);
-    }, 1200);
+      );
 
-    setTimeout(() => {
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.error?.message || `API error ${response.status}`);
+      }
+
+      const data = await response.json();
+      const aiText = data.candidates?.[0]?.content?.parts?.[0]?.text || 'No response from AI.';
+
       setCurrentStep('act');
-      setLogs(prev => [
-        ...prev,
-        {
-          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          type: 'agent',
-          message: `[Reason] Formulated autonomous action plan for goal: "${userMsg}". Phase 2 AI engine will execute via CDP.`
-        }
-      ]);
-    }, 2500);
+      setLogs(prev => [...prev, {
+        time: now(),
+        type: 'agent',
+        message: `[Reason] ${aiText}`
+      }]);
 
-    setTimeout(() => {
       setCurrentStep('verify');
-      setLogs(prev => [
-        ...prev,
-        {
-          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          type: 'success',
-          message: `[Verify] Verification completed. Ready for full Gemini 2.0 Flash model integration in Phase 2!`
-        }
-      ]);
+      setLogs(prev => [...prev, {
+        time: now(),
+        type: 'success',
+        message: '[Complete] AI response delivered. Add your Gemini API key to Settings for full autonomous automation.'
+      }]);
+
+    } catch (err) {
+      setLogs(prev => [...prev, {
+        time: now(),
+        type: 'error',
+        message: `[Error] Gemini API call failed: ${err.message}`
+      }]);
+    } finally {
       setIsRunning(false);
       setCurrentStep('idle');
-    }, 3800);
+    }
   };
 
   const steps = [
@@ -175,9 +203,9 @@ export default function SidePanel() {
           <span style={{ fontSize: '10px', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
             Active Viewport
           </span>
-          <span style={{ fontSize: '10px', color: '#10b981', display: 'flex', alignItems: 'center', gap: '3px' }}>
-            <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981' }} />
-            CDP Attached
+          <span style={{ fontSize: '10px', color: settings?.gemini_api_key ? '#10b981' : '#f59e0b', display: 'flex', alignItems: 'center', gap: '3px' }}>
+            <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: settings?.gemini_api_key ? '#10b981' : '#f59e0b' }} />
+            {settings?.gemini_api_key ? 'AI Ready' : 'Set API Key'}
           </span>
         </div>
         <div style={{ fontSize: '11px', color: 'var(--text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -262,7 +290,7 @@ export default function SidePanel() {
               <span>{log.type.toUpperCase()}</span>
               <span>{log.time}</span>
             </div>
-            <div style={{ color: log.type === 'success' ? '#34d399' : log.type === 'user' ? '#a5b4fc' : 'var(--text-primary)' }}>
+            <div style={{ color: log.type === 'success' ? '#34d399' : log.type === 'user' ? '#a5b4fc' : log.type === 'error' ? '#f87171' : 'var(--text-primary)' }}>
               {log.message}
             </div>
           </div>

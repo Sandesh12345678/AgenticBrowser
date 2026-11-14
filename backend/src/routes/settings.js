@@ -1,12 +1,12 @@
 import { Router } from 'express';
-import { getSettings, updateSettings } from '../services/store.js';
+import { getSettings, updateSettings, DEFAULT_PROFILE_ID } from '../services/store.js';
 
 const router = Router();
 
 // GET /api/settings?profileId=...
 router.get('/', async (req, res) => {
   try {
-    const profileId = req.query.profileId || 'default-profile-1';
+    const profileId = req.query.profileId || DEFAULT_PROFILE_ID;
     const settings = await getSettings(profileId);
     res.json({ success: true, data: settings });
   } catch (err) {
@@ -18,7 +18,7 @@ router.get('/', async (req, res) => {
 router.put('/', async (req, res) => {
   try {
     const { profileId, ...newSettings } = req.body;
-    const targetId = profileId || 'default-profile-1';
+    const targetId = profileId || DEFAULT_PROFILE_ID;
     const updated = await updateSettings(targetId, newSettings);
     res.json({ success: true, data: updated });
   } catch (err) {

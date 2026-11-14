@@ -99,25 +99,6 @@ INSERT INTO public.browser_settings (profile_id, search_engine, theme)
 VALUES ('00000000-0000-0000-0000-000000000001', 'google', 'dark')
 ON CONFLICT (profile_id) DO NOTHING;
 
--- Default sample bookmarks
-INSERT INTO public.bookmarks (profile_id, title, url, favicon_url)
-VALUES 
-('00000000-0000-0000-0000-000000000001', 'Google', 'https://www.google.com', 'https://www.google.com/favicon.ico'),
-('00000000-0000-0000-0000-000000000001', 'GitHub', 'https://github.com', 'https://github.githubassets.com/favicons/favicon.svg'),
-('00000000-0000-0000-0000-000000000001', 'Wikipedia', 'https://www.wikipedia.org', 'https://en.wikipedia.org/static/favicon/wikipedia.ico'),
-('00000000-0000-0000-0000-000000000001', 'YouTube', 'https://www.youtube.com', 'https://www.youtube.com/favicon.ico')
-ON CONFLICT DO NOTHING;
-
--- Default sample shortcuts
-INSERT INTO public.shortcuts (profile_id, title, url, color, icon_letter)
-VALUES
-('00000000-0000-0000-0000-000000000001', 'Google', 'https://www.google.com', '#4285F4', 'G'),
-('00000000-0000-0000-0000-000000000001', 'GitHub', 'https://github.com', '#24292e', 'GH'),
-('00000000-0000-0000-0000-000000000001', 'YouTube', 'https://www.youtube.com', '#FF0000', 'YT'),
-('00000000-0000-0000-0000-000000000001', 'Supabase', 'https://supabase.com', '#3ECF8E', 'SB'),
-('00000000-0000-0000-0000-000000000001', 'Wikipedia', 'https://www.wikipedia.org', '#555555', 'W'),
-('00000000-0000-0000-0000-000000000001', 'ChatGPT', 'https://chatgpt.com', '#10a37f', 'AI'),
-('00000000-0000-0000-0000-000000000001', 'Reddit', 'https://reddit.com', '#FF4500', 'R'),
-('00000000-0000-0000-0000-000000000001', 'arXiv Papers', 'https://arxiv.org', '#B31B1B', 'AX')
-ON CONFLICT DO NOTHING;
+-- Note: No default bookmarks or shortcuts seeded.
+-- Users start with a clean slate. Add your own bookmarks and shortcuts from the browser UI.
 

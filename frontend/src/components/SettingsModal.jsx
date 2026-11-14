@@ -22,7 +22,8 @@ export default function SettingsModal() {
     saveSettings,
     clearBrowsingCache,
     activeProfileId,
-    profiles
+    profiles,
+    openProfileInSeparateBrowser
   } = useBrowser();
 
   const [activeTab, setActiveTab] = useState('search');
@@ -36,7 +37,7 @@ export default function SettingsModal() {
       window.electronAPI.getCacheSize().then(res => {
         setCacheSize(res.mb || '0 MB');
       }).catch(() => {
-        setCacheSize('12.4 MB');
+        setCacheSize('Unknown');
       });
     }
   }, [isSettingsOpen, activeTab]);
@@ -367,9 +368,20 @@ export default function SettingsModal() {
                         </div>
                       </div>
                       {p.id === activeProfileId ? (
-                        <span style={{ fontSize: '11px', color: 'var(--accent-primary)', fontWeight: 600 }}>Active Profile</span>
+                        <span style={{ fontSize: '11px', color: 'var(--accent-primary)', fontWeight: 600 }}>Active in this Window</span>
                       ) : (
-                        <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Inactive</span>
+                        <button
+                          className="btn-secondary"
+                          style={{ padding: '4px 10px', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '5px' }}
+                          onClick={() => {
+                            openProfileInSeparateBrowser(p.id, p.name);
+                            setIsSettingsOpen(false);
+                          }}
+                          title="Open this profile in a separate browser window"
+                        >
+                          <ExternalLink size={12} />
+                          <span>Open Window</span>
+                        </button>
                       )}
                     </div>
                   ))}
@@ -424,7 +436,12 @@ export default function SettingsModal() {
                       <div style={{ fontSize: '13px', fontWeight: 500, color: 'var(--text-primary)' }}>Human-in-the-Loop Safety Pause</div>
                       <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Automatically pauses AI when encountering passwords, OTPs, and payment gateways</div>
                     </div>
-                    <input type="checkbox" defaultChecked style={{ width: '18px', height: '18px' }} />
+                    <input 
+                      type="checkbox" 
+                      checked={settings.ai_human_pause !== false}
+                      onChange={(e) => saveSettings({ ai_human_pause: e.target.checked })}
+                      style={{ width: '18px', height: '18px', cursor: 'pointer' }} 
+                    />
                   </div>
                 </div>
               </div>

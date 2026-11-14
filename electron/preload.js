@@ -26,5 +26,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
 
   // Separate Incognito Browser Window
-  openIncognitoWindow: () => ipcRenderer.invoke('open-incognito-window')
+  openIncognitoWindow: () => ipcRenderer.invoke('open-incognito-window'),
+
+  // Separate Profile Browser Window
+  openProfileWindow: (profileId, profileName) => ipcRenderer.invoke('open-profile-window', { profileId, profileName }),
+
+  // Find-in-page
+  findInPage: (text, options) => ipcRenderer.invoke('find-in-page', text, options),
+  stopFindInPage: (action) => ipcRenderer.invoke('stop-find-in-page', action),
+
+  // Fullscreen
+  toggleFullscreen: () => ipcRenderer.invoke('toggle-fullscreen'),
+  isFullscreen: () => ipcRenderer.invoke('is-fullscreen'),
 });

@@ -120,7 +120,7 @@ export default function AuthModal() {
               <input
                 type="text"
                 className="input-field"
-                placeholder="Sushant Thadge"
+                placeholder="Your Full Name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 required

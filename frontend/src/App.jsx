@@ -10,6 +10,8 @@ import HistoryModal from './components/HistoryModal';
 import BookmarksModal from './components/BookmarksModal';
 import ProfileModal from './components/ProfileModal';
 import AuthModal from './components/AuthModal';
+import DownloadsModal from './components/DownloadsModal';
+import FindInPage from './components/FindInPage';
 
 export default function App() {
   return (
@@ -38,6 +40,9 @@ export default function App() {
             position: 'relative'
           }}
         >
+          {/* Floating Chrome-style Find in Page Bar */}
+          <FindInPage />
+
           {/* Main Web Viewport (75% or full width when sidebar closed) */}
           <WebviewContainer />
 
@@ -49,6 +54,7 @@ export default function App() {
         <SettingsModal />
         <HistoryModal />
         <BookmarksModal />
+        <DownloadsModal />
         <ProfileModal />
         <AuthModal />
       </div>

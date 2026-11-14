@@ -13,7 +13,6 @@ import {
   Trash2,
   Settings,
   Sparkles,
-  User,
   Shield,
   ShieldAlert,
   Sun,
@@ -23,13 +22,14 @@ import {
   X,
   ZoomIn,
   ZoomOut,
-  Maximize2
+  Download
 } from 'lucide-react';
 
 export default function NavigationBar() {
   const {
     activeTab,
     activeTabId,
+    addTab,
     navigateTo,
     reloadTab,
     updateTab,
@@ -42,17 +42,18 @@ export default function NavigationBar() {
     settings,
     toggleTheme,
     history,
-    profiles,
-    activeProfileId,
     openIncognitoBrowser,
     isIncognitoWindow,
+    downloads,
+    isDownloadsOpen,
+    setIsDownloadsOpen,
     setIsSettingsOpen,
     setIsHistoryOpen,
     setIsBookmarksOpen,
-    setIsProfileOpen,
     isSidePanelOpen,
     setIsSidePanelOpen,
-    clearBrowsingCache
+    clearBrowsingCache,
+    formatUrlOrQuery
   } = useBrowser();
 
   const [inputUrl, setInputUrl] = useState('');
@@ -61,12 +62,6 @@ export default function NavigationBar() {
   const [copied, setCopied] = useState(false);
   const [zoomLevel, setZoomLevel] = useState(0); // 0 = 100%
   const omniboxRef = useRef(null);
-
-  // Private tab detection
-  const isPrivate = isIncognitoWindow || !!activeTab?.isIncognito;
-
-  // Active profile object (strictly null in private tabs / incognito windows)
-  const activeProfile = isPrivate ? null : (profiles.find(p => p.id === activeProfileId) || profiles[0] || null);
 
   // Keep input in sync with active tab URL when tab changes or navigates
   useEffect(() => {
@@ -107,9 +102,26 @@ export default function NavigationBar() {
   const zoomPercent = Math.round(100 * Math.pow(1.2, zoomLevel));
 
   const handleKeyDown = (e) => {
+    const isMac = navigator.platform.includes('Mac');
+    const ctrlOrCmd = isMac ? e.metaKey : e.ctrlKey;
+
     if (e.key === 'Enter') {
       setShowSuggestions(false);
-      navigateTo(inputUrl);
+      // Ctrl + Enter | Cmd + Enter: Add www. and .com to typed text
+      if (ctrlOrCmd && !e.altKey) {
+        e.preventDefault();
+        const raw = inputUrl.trim().replace(/^https?:\/\//i, '').replace(/^www\./i, '');
+        const fullUrl = `https://${raw.includes('.') ? raw : `www.${raw}.com`}`;
+        setInputUrl(fullUrl);
+        navigateTo(fullUrl);
+      }
+      // Alt + Enter | Option + Enter: Open address bar URL in a new tab
+      else if (e.altKey) {
+        e.preventDefault();
+        addTab({ url: formatUrlOrQuery(inputUrl) });
+      } else {
+        navigateTo(inputUrl);
+      }
     } else if (e.key === 'Escape') {
       setShowSuggestions(false);
       setInputUrl(activeTab?.url === 'about:blank' ? '' : activeTab?.url || '');
@@ -426,15 +438,6 @@ export default function NavigationBar() {
           </button>
         </div>
 
-        {/* Fullscreen Toggle */}
-        <button
-          className="btn-icon"
-          onClick={() => window.electronAPI?.toggleFullscreen?.()}
-          title="Toggle Fullscreen (F11)"
-        >
-          <Maximize2 size={14} />
-        </button>
-
         {/* 1-Click Dark/Light Mode Theme Toggle */}
         <button
           className="btn-icon"
@@ -462,70 +465,42 @@ export default function NavigationBar() {
           </button>
         )}
 
-        {/* Dynamic Profile Badge or Private Tab Indicator (Strictly NO profile for private tab) */}
-        {isPrivate ? (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '3px 10px',
-              height: '28px',
-              borderRadius: '14px',
-              background: 'rgba(192, 132, 252, 0.12)',
-              border: '1px solid rgba(192, 132, 252, 0.3)',
-              color: '#d8b4fe',
-              fontSize: '11px',
-              fontWeight: 600,
-              userSelect: 'none'
-            }}
-            title="Private tab: No profile, history, or cookies are stored"
-          >
-            <Shield size={13} color="#c084fc" />
-            <span>Incognito</span>
-          </div>
-        ) : (
-          activeProfile && (
-            <button
-              onClick={() => setIsProfileOpen(true)}
-              title={`Profile: ${activeProfile.name} (Click to manage)`}
+        {/* Downloads Manager (Ctrl+J) */}
+        <button
+          className="btn-icon"
+          onClick={() => setIsDownloadsOpen(prev => !prev)}
+          title="Downloads (Ctrl+J)"
+          style={{
+            position: 'relative',
+            color: (downloads || []).some(d => d.state === 'progressing')
+              ? 'var(--accent-primary)'
+              : 'var(--text-secondary)'
+          }}
+        >
+          <Download size={16} />
+          {(downloads || []).filter(d => d.state === 'progressing').length > 0 && (
+            <span
               style={{
+                position: 'absolute',
+                top: '-2px',
+                right: '-2px',
+                background: 'var(--accent-primary)',
+                color: '#ffffff',
+                fontSize: '9px',
+                fontWeight: 700,
+                width: '15px',
+                height: '15px',
+                borderRadius: '50%',
                 display: 'flex',
                 alignItems: 'center',
-                gap: '6px',
-                padding: '3px 10px',
-                height: '28px',
-                borderRadius: '14px',
-                background: 'var(--bg-card)',
-                border: '1px solid var(--border-medium)',
-                color: 'var(--text-primary)',
-                fontSize: '11px',
-                fontWeight: 600,
-                cursor: 'pointer',
-                transition: 'all 0.15s ease'
+                justifyContent: 'center',
+                boxShadow: '0 0 8px rgba(99, 102, 241, 0.7)'
               }}
             >
-              <div
-                style={{
-                  width: '18px',
-                  height: '18px',
-                  borderRadius: '50%',
-                  background: activeProfile.avatar_url && activeProfile.avatar_url.startsWith('#') ? activeProfile.avatar_url : 'var(--accent-primary)',
-                  color: '#fff',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  fontSize: '10px'
-                }}
-              >
-                {activeProfile.name?.charAt(0).toUpperCase() || 'P'}
-              </div>
-              <span style={{ maxWidth: '80px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {activeProfile.name}
-              </span>
-            </button>
-          )
-        )}
+              {(downloads || []).filter(d => d.state === 'progressing').length}
+            </span>
+          )}
+        </button>
 
         {/* Settings */}
         <button

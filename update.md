@@ -11,6 +11,13 @@ This document details all changes, architectural improvements, bug fixes, and fe
 4. [Database & Backend Integrations (PERN + Supabase)](#4-database--backend-integrations-pern--supabase)
 5. [Stability, Performance & Boot Fixes](#5-stability-performance--boot-fixes)
 6. [Feature-by-Feature Comparison with Real Browsers](#6-feature-by-feature-comparison-with-real-browsers)
+7. [Multi-Window Profile & Incognito Isolation](#7-multi-window-profile--incognito-isolation)
+8. [UI/UX Refinements (NavigationBar & TabBar)](#8-uiux-refinements-navigationbar--tabbar)
+9. [Resolution of Chromium ERR_ABORTED (-3) & Google Webview Compatibility](#9-resolution-of-chromium-err_aborted--3--google-webview-compatibility)
+10. [Native Chrome "This site can't be reached" Error Page](#10-native-chrome-this-site-cant-be-reached-error-page)
+11. [Complete Keyboard Shortcuts Suite & In-Page Find Bar](#11-complete-keyboard-shortcuts-suite--in-page-find-bar)
+12. [Full-Featured Downloads Manager (Chrome Parity)](#12-full-featured-downloads-manager-chrome-parity)
+13. [Auto-Quit on Last Tab Close (Standard Chrome Parity)](#13-auto-quit-on-last-tab-close-standard-chrome-parity)
 
 ---
 
@@ -56,17 +63,63 @@ To comply with the clean-slate specification:
 
 ## 3. Chrome & Brave Browser Parity Features
 
-### A. Global Keyboard Shortcuts
-Just like in Chrome and Brave, users can navigate entirely using standard keyboard shortcuts:
-- `Ctrl+T` / `Cmd+T`: Opens a new tab with the New Tab page.
-- `Ctrl+W` / `Cmd+W`: Closes the current active tab.
-- `Ctrl+R` / `Cmd+R` / `F5`: Reloads the active page.
-- `Alt+Left`: Navigates back in history.
-- `Alt+Right`: Navigates forward in history.
-- `Ctrl+L` / `Cmd+L`: Focuses and selects the address bar for typing a new URL or search query.
-- `F11`: Toggles true fullscreen mode.
-- `F12` / `Ctrl+Shift+I`: Opens Developer Tools.
-- `Ctrl+Shift+N`: Opens an isolated Incognito window.
+### A. Comprehensive Global Keyboard Shortcuts Suite (Windows/Linux | macOS)
+
+#### 1. Tab & Window Management
+- **Open a new tab**: `Ctrl + T` | `Cmd + T`
+- **Close the current tab**: `Ctrl + W` | `Cmd + W`
+- **Reopen the last closed tab**: `Ctrl + Shift + T` | `Cmd + Shift + T` (powered by in-memory tab restoration stack)
+- **Switch to next tab**: `Ctrl + Tab` / `Ctrl + PgDn` | `Cmd + Option + Right` / `Ctrl + Tab`
+- **Switch to previous tab**: `Ctrl + Shift + Tab` / `Ctrl + PgUp` | `Cmd + Option + Left` / `Ctrl + Shift + Tab`
+- **Jump to specific tab (1-8)**: `Ctrl + 1..8` | `Cmd + 1..8`
+- **Jump to last tab**: `Ctrl + 9` | `Cmd + 9`
+- **Open a new window**: `Ctrl + N` | `Cmd + N`
+- **Open an Incognito / Private window**: `Ctrl + Shift + N` | `Cmd + Shift + N` (or `Cmd + Shift + P`)
+- **Close the current window**: `Ctrl + Shift + W` / `Alt + F4` | `Cmd + Shift + W`
+- **Minimize the current window**: `Alt + Space` then `N` | `Cmd + M`
+- **Quit the browser completely**: `Ctrl + Shift + Q` | `Cmd + Q`
+
+#### 2. Address Bar & Search
+- **Highlight the address bar**: `Ctrl + L` / `Alt + D` / `F6` | `Cmd + L`
+- **Open search in the address bar**: `Ctrl + K` / `Ctrl + E` | `Cmd + K`
+- **Add www. and .com to typed text**: `Ctrl + Enter` | `Cmd + Enter`
+- **Open address bar URL in a new tab**: `Alt + Enter` | `Option + Enter`
+- **Find text on the current page**: `Ctrl + F` | `Cmd + F` (floating Chrome Find-in-page bar with live match counts)
+- **Jump to next match in Find bar**: `Enter` / `Ctrl + G` / `F3`
+- **Jump to previous match in Find bar**: `Shift + Enter` / `Ctrl + Shift + G` / `Shift + F3`
+
+#### 3. Page Navigation & Scrolling
+- **Go back one page**: `Alt + Left Arrow` | `Cmd + Left Arrow` / `Cmd + [`
+- **Go forward one page**: `Alt + Right Arrow` | `Cmd + Right Arrow` / `Cmd + ]`
+- **Reload the current page**: `F5` / `Ctrl + R` | `Cmd + R`
+- **Hard reload (ignore cache)**: `Ctrl + F5` / `Ctrl + Shift + R` | `Cmd + Shift + R`
+- **Stop loading the page**: `Esc`
+- **Scroll down one screen**: `Space` / `PgDn` (smooth viewport scroll)
+- **Scroll up one screen**: `Shift + Space` / `PgUp`
+- **Jump to bottom of page**: `End` | `Cmd + Down Arrow`
+- **Jump to top of page**: `Home` | `Cmd + Up Arrow`
+- **Link click modifiers**: `Ctrl + Click` (new background tab), `Ctrl + Shift + Click` (new foreground tab), `Shift + Click` (new window)
+
+#### 4. Browser Features, Bookmarks & Zoom
+- **Bookmark current page**: `Ctrl + D` | `Cmd + D`
+- **Bookmark all open tabs**: `Ctrl + Shift + D` | `Cmd + Shift + D`
+- **Show / hide Bookmarks bar**: `Ctrl + Shift + B` | `Cmd + Shift + B`
+- **Open Bookmark Manager**: `Ctrl + Shift + O` | `Cmd + Option + B`
+- **Open browsing History**: `Ctrl + H` | `Cmd + Y`
+- **Open Downloads page**: `Ctrl + J` | `Cmd + Shift + J`
+- **Open Clear Browsing Data dialog**: `Ctrl + Shift + Delete` | `Cmd + Shift + Delete`
+- **Zoom In**: `Ctrl + +` / `Ctrl + =` | `Cmd + +`
+- **Zoom Out**: `Ctrl + -` | `Cmd + -`
+- **Reset zoom to 100%**: `Ctrl + 0` | `Cmd + 0`
+- **Toggle full-screen mode**: `F11` | `Ctrl + Cmd + F`
+- **Print current page**: `Ctrl + P` | `Cmd + P`
+- **Save current page**: `Ctrl + S` | `Cmd + S`
+
+#### 5. Developer Tools
+- **Open Developer Tools**: `F12` / `Ctrl + Shift + I` | `Cmd + Option + I`
+- **Inspect specific element**: `Ctrl + Shift + C` | `Cmd + Shift + C`
+- **Open JavaScript Console**: `Ctrl + Shift + J` | `Cmd + Option + J`
+- **View page source code**: `Ctrl + U` | `Cmd + Option + U` (opens `view-source:` in new tab)
 
 ### B. Stop Loading / Reload Toggle
 In Chrome and Brave, the reload button dynamically switches to an **X (Stop)** button while a page request is in flight.
@@ -170,3 +223,120 @@ In standard Chromium browsers (**Google Chrome**, **Brave**), **private tabs and
    - History logging, bookmark additions, and shortcut creation are explicitly rejected in private tabs.
 4. **New Tab Page Privacy Experience**:
    - Profile shortcuts and the shortcut manager are removed from private New Tab pages, replaced with an authentic Chrome-style private browsing explanation card detailing unrecorded cookies, history, and profiles.
+
+---
+
+## 9. Resolution of Chromium `ERR_ABORTED (-3)` & Google Webview Compatibility
+
+When navigating to sites with HTTP 302/303 redirects or security checks (e.g., `https://gemini.google.com/app?hl=en-IN` redirecting to Google Accounts):
+1. **Handling Redirect Aborts (`ERR_ABORTED -3`)**:
+   - In Chromium and Electron, following an HTTP redirect aborts the original request with `errno: -3` (`net::ERR_ABORTED`).
+   - Wrapped `webview.loadURL()` and `webview.reload()` inside `BrowserContext.jsx` with Promise rejection handlers that intercept and gracefully swallow harmless `(-3)` redirects rather than raising unhandled `GUEST_VIEW_MANAGER_CALL` exceptions.
+2. **Google Accounts & Gemini User-Agent Parity**:
+   - Google blocks embedded Electron webviews from accessing Gemini and Google accounts when `Electron/` appears in headers.
+   - Configured `app.on('session-created')` and `session.defaultSession` to apply a clean Chrome 131 User-Agent across all partitions and webview instances, stripping any `Electron/` footprint.
+   - Added direct `useragent` attribute to `<webview>` components in `WebviewContainer.jsx`.
+
+---
+
+## 10. Native Chrome "This site can’t be reached" Error Page
+
+When web navigation fails (DNS resolution failure, connection refused, host unreachable, offline, or timeout):
+1. **Authentic Chrome Layout & Typography**:
+   - Folded document with sad face icon SVG matching Google Chrome's native error page.
+   - Prominent heading: **"This site can’t be reached"**.
+   - Contextual error message mapping:
+     - `DNS_PROBE_FINISHED_NXDOMAIN` / `ERR_NAME_NOT_RESOLVED`: *"Check if there is a typo in [hostname]."*
+     - `ERR_CONNECTION_REFUSED`: *"[hostname] refused to connect."*
+     - `ERR_CONNECTION_TIMED_OUT`: *"[hostname] took too long to respond."*
+     - `ERR_INTERNET_DISCONNECTED`: *"Try: Checking the network cables, modem, and router."*
+2. **Actionable Suggestions & Monospace Code**:
+   - Detailed "Try:" suggestions for checking the proxy, firewall, Wi-Fi, and Windows Network Diagnostics.
+   - Standard Chromium error code displayed in monospace at the bottom.
+3. **Interactive "Reload" Button**:
+   - Blue Chrome-style "Reload" button that resets error state and re-invokes navigation.
+   - Re-attempting navigation via address bar, `F5`, or `Ctrl+R` automatically clears the error state and retries the connection.
+
+---
+
+## 11. Complete Keyboard Shortcuts Suite & In-Page Find Bar
+
+Full parity with standard Chromium/Chrome/Brave and macOS keyboard combinations across 5 core categories:
+1. **Tab & Window Management**:
+   - `Ctrl+T` / `Cmd+T`: New tab
+   - `Ctrl+W` / `Cmd+W`: Close tab
+   - `Ctrl+Shift+T` / `Cmd+Shift+T`: Reopen last closed tab (via historical stack)
+   - `Ctrl+Tab` / `Ctrl+Shift+Tab`: Switch to next / previous tab
+   - `Ctrl+1..8` / `Cmd+1..8`: Jump to specific tab; `Ctrl+9` / `Cmd+9`: Jump to last tab
+   - `Ctrl+N` / `Cmd+N`: Open new window
+   - `Ctrl+Shift+N` / `Cmd+Shift+N`: Open separate incognito window
+   - `Ctrl+Shift+W` / `Alt+F4`: Close window
+   - `Alt+Space then N` / `Cmd+M`: Minimize window
+   - `Ctrl+Shift+Q` / `Cmd+Q`: Quit application
+2. **Address Bar & Search**:
+   - `Ctrl+L` / `Alt+D` / `F6`: Focus and highlight address bar
+   - `Ctrl+K` / `Ctrl+E`: Focus address bar for search
+   - `Ctrl+Enter`: Append `www.` and `.com` and navigate
+   - `Alt+Enter`: Open typed URL in a new foreground tab
+   - `Ctrl+F` / `Cmd+F`: Open floating Chrome-style Find-in-Page bar with live match counter, `Enter` (Next match), `Shift+Enter` (Previous match), and `Esc` (Dismiss)
+3. **Page Navigation & Scrolling**:
+   - `Alt+Left` / `Alt+Right`: Back / Forward
+   - `F5` / `Ctrl+R`: Reload; `Ctrl+F5` / `Ctrl+Shift+R`: Hard reload
+   - `Esc`: Stop loading page and dismiss modal overlays
+   - `Space` / `Shift+Space`: Smooth scroll down / up
+   - `Home` / `End`: Scroll to top / bottom of document
+4. **Browser Features, Bookmarks & Zoom**:
+   - `Ctrl+D`: Bookmark current page
+   - `Ctrl+Shift+D`: Bookmark all open tabs
+   - `Ctrl+Shift+B`: Toggle Bookmarks bar visibility
+   - `Ctrl+Shift+O`: Open Bookmark Manager
+   - `Ctrl+H`: Open Browsing History
+   - `Ctrl+J` / `Cmd+Shift+J`: Open Downloads Manager
+   - `Ctrl+Shift+Delete`: Open Clear Browsing Data modal
+   - `Ctrl +` / `Ctrl -` / `Ctrl 0`: Zoom in, zoom out, reset zoom to 100%
+   - `F11`: Toggle Fullscreen mode
+   - `Ctrl+P`: Print active page
+   - `Ctrl+S`: Save active page
+5. **Developer Tools**:
+   - `F12` / `Ctrl+Shift+I`: Toggle Chromium Developer Tools
+   - `Ctrl+Shift+C`: Inspect page element
+   - `Ctrl+Shift+J`: Open JavaScript console
+   - `Ctrl+U`: View page source code
+
+---
+
+## 12. Full-Featured Downloads Manager (Chrome Parity)
+
+Production-grade file download architecture integrated across Electron backend and React frontend:
+1. **Multi-Session Electron Download Hooking**:
+   - Hooks into `session.defaultSession` and dynamic profile partitions via `sess.on('will-download')`.
+   - Tracks download states: `progressing`, `completed`, `cancelled`, and `interrupted`.
+   - Calculates transfer speed (bytes/sec) and progress percentages in real time.
+   - IPC broadcasting (`download-started`, `download-progress`, `download-completed`) to all browser windows.
+2. **Download Controls (Pause / Resume / Cancel)**:
+   - Full pause and resume capability using Electron's `DownloadItem.pause()` and `DownloadItem.resume()`.
+   - Cancellation via `DownloadItem.cancel()`.
+3. **File Explorer & Launch Integration**:
+   - **Open File**: Safely executes downloaded files in native default OS applications using `shell.openPath()`.
+   - **Show in Folder**: Highlights and reveals downloaded files directly in Windows File Explorer using `shell.showItemInFolder()`.
+   - **Downloads Folder Shortcut**: 1-click button to open the user's system Downloads directory.
+4. **Interactive Downloads UI (`DownloadsModal.jsx`) & Toolbar Badge**:
+   - **Toolbar Download Button**: Positioned in `NavigationBar.jsx` with an active download counter badge that dynamically highlights when downloads are in progress.
+   - **Chrome-style Downloads Manager**: Accessible via `Ctrl+J` / `Cmd+Shift+J` or clicking the toolbar icon.
+   - **Smart File Type Icons**: Visual iconography for images, documents, archives, code files, videos, audio, and binaries.
+   - **Live Progress Bars**: Cyan-to-indigo animated gradient progress bars showing transferred bytes, total size, speed, and percentages.
+   - **Search & Filter**: Instant search filter for finding files by name or source domain.
+   - **Privacy Isolation**: Downloads in normal mode persist across restarts in `localStorage`; downloads in Incognito mode are strictly ephemeral and never written to disk storage.
+
+---
+
+## 13. Auto-Quit on Last Tab Close (Standard Chrome Parity)
+
+In standard desktop browsers (such as Google Chrome, Brave, and Edge on Windows/Linux):
+1. **Closing the Last Tab Closes the Window**:
+   - When closing the last remaining tab in a window (via the tab's close `x` button or `Ctrl+W` / `Cmd+W`), the browser no longer replaces it with an empty blank tab.
+   - It directly invokes `window.electronAPI.closeWindow()`, closing that window instance.
+2. **Quitting the Application**:
+   - When all open windows are closed, Electron's `app.on('window-all-closed')` cleanly terminates the browser process (`app.quit()`).
+
+

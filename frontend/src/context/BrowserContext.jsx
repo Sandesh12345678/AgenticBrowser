@@ -40,6 +40,25 @@ export function BrowserProvider({ children }) {
   const [shortcuts, setShortcuts] = useState([]);
   const [history, setHistory] = useState([]);
 
+  // Closed Tabs Stack for Ctrl+Shift+T
+  const [closedTabsStack, setClosedTabsStack] = useState([]);
+
+  // Find in page & Zoom states
+  const [isFindOpen, setIsFindOpen] = useState(false);
+  const [zoomLevel, setZoomLevel] = useState(0);
+
+  // Downloads state
+  const [downloads, setDownloads] = useState(() => {
+    if (isIncognitoWindow) return [];
+    try {
+      const saved = localStorage.getItem('ai_browser_downloads');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [isDownloadsOpen, setIsDownloadsOpen] = useState(false);
+
   // Modals & Panels
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
@@ -89,6 +108,64 @@ export function BrowserProvider({ children }) {
     }
   }, [activeProfileId, profiles, isIncognitoWindow, activeTab?.isIncognito]);
 
+  // Persist downloads to localStorage (strictly excluded for incognito)
+  useEffect(() => {
+    if (isIncognitoWindow) return;
+    try {
+      localStorage.setItem('ai_browser_downloads', JSON.stringify(downloads.slice(0, 100)));
+    } catch (e) {
+      console.warn('Failed to save downloads to localStorage', e);
+    }
+  }, [downloads, isIncognitoWindow]);
+
+  // Listen for Electron download events
+  useEffect(() => {
+    if (!window.electronAPI?.onDownloadStarted) return;
+
+    const unsubStart = window.electronAPI.onDownloadStarted((item) => {
+      setDownloads(prev => {
+        const idx = prev.findIndex(d => d.id === item.id);
+        if (idx !== -1) {
+          const updated = [...prev];
+          updated[idx] = { ...updated[idx], ...item };
+          return updated;
+        }
+        return [item, ...prev];
+      });
+      setIsDownloadsOpen(true);
+    });
+
+    const unsubProgress = window.electronAPI.onDownloadProgress((item) => {
+      setDownloads(prev => {
+        const idx = prev.findIndex(d => d.id === item.id);
+        if (idx !== -1) {
+          const updated = [...prev];
+          updated[idx] = { ...updated[idx], ...item };
+          return updated;
+        }
+        return [item, ...prev];
+      });
+    });
+
+    const unsubDone = window.electronAPI.onDownloadCompleted((item) => {
+      setDownloads(prev => {
+        const idx = prev.findIndex(d => d.id === item.id);
+        if (idx !== -1) {
+          const updated = [...prev];
+          updated[idx] = { ...updated[idx], ...item };
+          return updated;
+        }
+        return [item, ...prev];
+      });
+    });
+
+    return () => {
+      unsubStart?.();
+      unsubProgress?.();
+      unsubDone?.();
+    };
+  }, []);
+
   // Initial load from backend API
   useEffect(() => {
     async function initData() {
@@ -110,7 +187,7 @@ export function BrowserProvider({ children }) {
         // Step 1: Load profiles first
         const profRes = await api.getProfiles().catch(() => null);
         let resolvedProfileId = profileIdFromUrl || '00000000-0000-0000-0000-000000000001';
-        
+
         if (profRes?.data && profRes.data.length > 0) {
           setProfiles(profRes.data);
           if (profileIdFromUrl) {
@@ -132,7 +209,7 @@ export function BrowserProvider({ children }) {
           };
           setProfiles([fallbackProfile]);
         }
-        
+
         setActiveProfileId(resolvedProfileId);
 
         // Step 2: Load profile-specific data
@@ -245,21 +322,37 @@ export function BrowserProvider({ children }) {
 
   const closeTab = (idToClose, e) => {
     if (e) e.stopPropagation();
+    const tabToClose = tabs.find(t => t.id === idToClose);
+    if (tabToClose && tabToClose.url && !tabToClose.url.startsWith('about:')) {
+      setClosedTabsStack(prev => [
+        ...prev.slice(-25),
+        { url: tabToClose.url, title: tabToClose.title, isIncognito: tabToClose.isIncognito }
+      ]);
+    }
+
+    if (webviewRefs.current[idToClose]) {
+      delete webviewRefs.current[idToClose];
+    }
+
+    // If closing the last remaining tab in this window, quit / close browser window (Chrome behavior)
+    if (tabs.length <= 1) {
+      if (window.electronAPI?.closeWindow) {
+        window.electronAPI.closeWindow();
+      } else {
+        window.close();
+      }
+      return;
+    }
+
     setTabs(prev => {
       const filtered = prev.filter(t => t.id !== idToClose);
       if (filtered.length === 0) {
-        const fallbackId = 'tab-' + Date.now();
-        setActiveTabId(fallbackId);
-        return [{
-          id: fallbackId,
-          title: isIncognitoWindow ? 'Incognito Tab' : 'New Tab',
-          url: 'about:blank',
-          favicon: '',
-          isLoading: false,
-          canGoBack: false,
-          canGoForward: false,
-          isIncognito: isIncognitoWindow
-        }];
+        if (window.electronAPI?.closeWindow) {
+          window.electronAPI.closeWindow();
+        } else {
+          window.close();
+        }
+        return prev;
       }
       if (activeTabId === idToClose) {
         const closedIndex = prev.findIndex(t => t.id === idToClose);
@@ -268,10 +361,6 @@ export function BrowserProvider({ children }) {
       }
       return filtered;
     });
-
-    if (webviewRefs.current[idToClose]) {
-      delete webviewRefs.current[idToClose];
-    }
   };
 
   const updateTab = (id, partial) => {
@@ -280,25 +369,210 @@ export function BrowserProvider({ children }) {
 
   const navigateTo = (url, tabId = activeTabId) => {
     const targetUrl = formatUrlOrQuery(url);
-    updateTab(tabId, { url: targetUrl, isLoading: targetUrl !== 'about:blank' });
+    updateTab(tabId, { url: targetUrl, isLoading: targetUrl !== 'about:blank', loadError: null });
 
     const webview = webviewRefs.current[tabId];
     if (webview && targetUrl !== 'about:blank') {
       try {
-        webview.loadURL(targetUrl);
+        const p = webview.loadURL(targetUrl);
+        if (p && typeof p.catch === 'function') {
+          p.catch((err) => {
+            // ERR_ABORTED (-3) happens normally when navigations are redirected (e.g. Google Auth / Gemini)
+            if (err?.errno === -3 || err?.code === 'ERR_ABORTED' || err?.message?.includes('-3')) {
+              return;
+            }
+            console.warn('Navigation loadURL error:', err);
+          });
+        }
       } catch (err) {
-        console.warn('Navigation error:', err);
+        if (!err?.message?.includes('-3')) {
+          console.warn('Navigation error:', err);
+        }
       }
     }
   };
 
-  const reloadTab = (tabId = activeTabId) => {
+  const reloadTab = (tabId = activeTabId, ignoreCache = false) => {
+    updateTab(tabId, { isLoading: true, loadError: null });
     const webview = webviewRefs.current[tabId];
     if (webview) {
       try {
-        webview.reload();
+        if (ignoreCache && typeof webview.reloadIgnoringCache === 'function') {
+          webview.reloadIgnoringCache();
+        } else {
+          const p = webview.reload();
+          if (p && typeof p.catch === 'function') {
+            p.catch((err) => {
+              if (err?.errno === -3 || err?.message?.includes('-3')) return;
+              console.warn('Reload error:', err);
+            });
+          }
+        }
       } catch (err) {
-        console.warn('Reload error:', err);
+        if (!err?.message?.includes('-3')) {
+          console.warn('Reload error:', err);
+        }
+      }
+    }
+  };
+
+  const stopTabLoading = (tabId = activeTabId) => {
+    const webview = webviewRefs.current[tabId];
+    if (webview && typeof webview.stop === 'function') {
+      try {
+        webview.stop();
+      } catch {}
+    }
+    updateTab(tabId, { isLoading: false });
+  };
+
+  const reopenLastClosedTab = () => {
+    if (closedTabsStack.length === 0) return;
+    const lastTab = closedTabsStack[closedTabsStack.length - 1];
+    setClosedTabsStack(prev => prev.slice(0, -1));
+    addTab({ url: lastTab.url, isIncognito: lastTab.isIncognito });
+  };
+
+  const switchNextTab = () => {
+    if (tabs.length <= 1) return;
+    const currentIdx = tabs.findIndex(t => t.id === activeTabId);
+    const nextIdx = (currentIdx + 1) % tabs.length;
+    setActiveTabId(tabs[nextIdx].id);
+  };
+
+  const switchPrevTab = () => {
+    if (tabs.length <= 1) return;
+    const currentIdx = tabs.findIndex(t => t.id === activeTabId);
+    const prevIdx = (currentIdx - 1 + tabs.length) % tabs.length;
+    setActiveTabId(tabs[prevIdx].id);
+  };
+
+  const jumpToTab = (index) => {
+    if (index >= 0 && index < tabs.length) {
+      setActiveTabId(tabs[index].id);
+    }
+  };
+
+  const jumpToLastTab = () => {
+    if (tabs.length > 0) {
+      setActiveTabId(tabs[tabs.length - 1].id);
+    }
+  };
+
+  const openNewWindow = () => {
+    if (window.electronAPI?.openNewWindow) {
+      window.electronAPI.openNewWindow();
+    } else {
+      window.open(window.location.origin, '_blank', 'width=1280,height=840');
+    }
+  };
+
+  const closeCurrentWindow = () => {
+    if (window.electronAPI?.closeWindow) {
+      window.electronAPI.closeWindow();
+    } else {
+      window.close();
+    }
+  };
+
+  const minimizeCurrentWindow = () => {
+    window.electronAPI?.minimizeWindow?.();
+  };
+
+  const quitApp = () => {
+    if (window.electronAPI?.quitApp) {
+      window.electronAPI.quitApp();
+    }
+  };
+
+  const zoomIn = () => {
+    const next = Math.min(zoomLevel + 1, 5);
+    setZoomLevel(next);
+    window.electronAPI?.setZoomLevel?.(next);
+  };
+
+  const zoomOut = () => {
+    const next = Math.max(zoomLevel - 1, -5);
+    setZoomLevel(next);
+    window.electronAPI?.setZoomLevel?.(next);
+  };
+
+  const zoomReset = () => {
+    setZoomLevel(0);
+    window.electronAPI?.setZoomLevel?.(0);
+  };
+
+  const toggleBookmarksBar = () => {
+    saveSettings({ bookmarks_bar_visible: !settings.bookmarks_bar_visible });
+  };
+
+  const bookmarkAllOpenTabs = async () => {
+    if (isIncognitoWindow || activeTab?.isIncognito) return;
+    for (const t of tabs) {
+      if (t.url && !t.url.startsWith('about:')) {
+        await addBookmark({
+          title: t.title || t.url,
+          url: t.url,
+          favicon_url: t.favicon || ''
+        });
+      }
+    }
+  };
+
+  const toggleDevTools = () => {
+    const webview = webviewRefs.current[activeTabId];
+    if (webview && typeof webview.toggleDevTools === 'function') {
+      webview.toggleDevTools();
+    } else {
+      window.electronAPI?.openDevTools?.();
+    }
+  };
+
+  const openConsole = () => {
+    const webview = webviewRefs.current[activeTabId];
+    if (webview && typeof webview.openDevTools === 'function') {
+      webview.openDevTools();
+    } else {
+      window.electronAPI?.openDevTools?.();
+    }
+  };
+
+  const inspectElement = () => {
+    const webview = webviewRefs.current[activeTabId];
+    if (webview && typeof webview.openDevTools === 'function') {
+      webview.openDevTools({ mode: 'right' });
+    } else {
+      window.electronAPI?.openDevTools?.();
+    }
+  };
+
+  const viewSource = () => {
+    if (!activeTab || !activeTab.url || activeTab.url.startsWith('about:')) return;
+    const cleanUrl = activeTab.url.startsWith('view-source:') ? activeTab.url : `view-source:${activeTab.url}`;
+    addTab({ url: cleanUrl });
+  };
+
+  const printActivePage = () => {
+    const webview = webviewRefs.current[activeTabId];
+    if (webview && typeof webview.print === 'function') {
+      try {
+        webview.print();
+        return;
+      } catch {}
+    }
+    window.electronAPI?.printPage?.();
+  };
+
+  const saveActivePage = () => {
+    const webview = webviewRefs.current[activeTabId];
+    if (webview && activeTab?.url && !activeTab.url.startsWith('about:')) {
+      try {
+        webview.downloadURL(activeTab.url);
+      } catch {
+        const a = document.createElement('a');
+        a.href = activeTab.url;
+        a.download = activeTab.title || 'page.html';
+        a.click();
       }
     }
   };
@@ -321,48 +595,256 @@ export function BrowserProvider({ children }) {
     navigateTo(settings.home_page_url || 'about:blank', tabId);
   };
 
-  // Browser keyboard shortcuts
+  // Browser Keyboard Shortcuts (Comprehensive Windows/Linux & macOS suite)
   useEffect(() => {
     function handleKeyDown(e) {
       const isMac = navigator.platform.includes('Mac');
       const ctrlOrCmd = isMac ? e.metaKey : e.ctrlKey;
+      const isInputFocused =
+        ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName) ||
+        document.activeElement?.isContentEditable;
 
-      // Ctrl+T — New Tab
-      if (ctrlOrCmd && e.key === 't') {
+      // TAB & WINDOW MANAGEMENT
+      // 1. Open a new tab: Ctrl+T | Cmd+T
+      if (ctrlOrCmd && !e.shiftKey && e.key.toLowerCase() === 't') {
         e.preventDefault();
         addTab();
       }
-      // Ctrl+W — Close current tab
-      else if (ctrlOrCmd && e.key === 'w') {
+      // 2. Close the current tab: Ctrl+W | Cmd+W
+      else if (ctrlOrCmd && !e.shiftKey && e.key.toLowerCase() === 'w') {
         e.preventDefault();
         if (tabs.length > 0) closeTab(activeTabId);
       }
-      // Ctrl+R or F5 — Reload
-      else if ((ctrlOrCmd && e.key === 'r') || e.key === 'F5') {
+      // 3. Reopen the last closed tab: Ctrl+Shift+T | Cmd+Shift+T
+      else if (ctrlOrCmd && e.shiftKey && e.key.toLowerCase() === 't') {
         e.preventDefault();
-        reloadTab();
+        reopenLastClosedTab();
       }
-      // Alt+Left — Back
-      else if (e.altKey && e.key === 'ArrowLeft') {
+      // 4. Switch to next tab: Ctrl+Tab | Ctrl+PgDn | Cmd+Option+Right
+      else if (
+        (e.ctrlKey && !e.shiftKey && e.key === 'Tab') ||
+        (e.ctrlKey && e.key === 'PageDown') ||
+        (isMac && e.metaKey && e.altKey && e.key === 'ArrowRight')
+      ) {
+        e.preventDefault();
+        switchNextTab();
+      }
+      // 5. Switch to previous tab: Ctrl+Shift+Tab | Ctrl+PgUp | Cmd+Option+Left
+      else if (
+        (e.ctrlKey && e.shiftKey && e.key === 'Tab') ||
+        (e.ctrlKey && e.key === 'PageUp') ||
+        (isMac && e.metaKey && e.altKey && e.key === 'ArrowLeft')
+      ) {
+        e.preventDefault();
+        switchPrevTab();
+      }
+      // 6. Jump to specific tab (1-8): Ctrl+1..8 | Cmd+1..8
+      else if (ctrlOrCmd && !e.shiftKey && /^[1-8]$/.test(e.key)) {
+        e.preventDefault();
+        jumpToTab(parseInt(e.key, 10) - 1);
+      }
+      // 7. Jump to last tab: Ctrl+9 | Cmd+9
+      else if (ctrlOrCmd && !e.shiftKey && e.key === '9') {
+        e.preventDefault();
+        jumpToLastTab();
+      }
+      // 8. Open a new window: Ctrl+N | Cmd+N
+      else if (ctrlOrCmd && !e.shiftKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        openNewWindow();
+      }
+      // 9. Open an Incognito / Private window: Ctrl+Shift+N | Cmd+Shift+N (Firefox: Cmd+Shift+P)
+      else if (ctrlOrCmd && e.shiftKey && (e.key.toLowerCase() === 'n' || e.key.toLowerCase() === 'p')) {
+        e.preventDefault();
+        openIncognitoBrowser();
+      }
+      // 10. Close current window: Ctrl+Shift+W | Cmd+Shift+W (or Alt+F4)
+      else if ((ctrlOrCmd && e.shiftKey && e.key.toLowerCase() === 'w') || (e.altKey && e.key === 'F4')) {
+        e.preventDefault();
+        closeCurrentWindow();
+      }
+      // 11. Minimize current window: Cmd+M (macOS)
+      else if (isMac && e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        minimizeCurrentWindow();
+      }
+      // 12. Quit browser completely: Ctrl+Shift+Q | Cmd+Q
+      else if ((ctrlOrCmd && e.shiftKey && e.key.toLowerCase() === 'q') || (isMac && e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'q')) {
+        e.preventDefault();
+        quitApp();
+      }
+
+      // ADDRESS BAR & SEARCH
+      // 13. Highlight address bar: Ctrl+L | Alt+D | F6 | Cmd+L
+      else if ((ctrlOrCmd && !e.shiftKey && e.key.toLowerCase() === 'l') || (e.altKey && e.key.toLowerCase() === 'd') || e.key === 'F6') {
+        e.preventDefault();
+        const omnibox = document.querySelector('input[type="text"].no-drag');
+        if (omnibox) {
+          omnibox.focus();
+          omnibox.select();
+        }
+      }
+      // 14. Open search in address bar: Ctrl+K | Ctrl+E | Cmd+K
+      else if (ctrlOrCmd && !e.shiftKey && (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'e')) {
+        e.preventDefault();
+        const omnibox = document.querySelector('input[type="text"].no-drag');
+        if (omnibox) {
+          omnibox.focus();
+          omnibox.select();
+        }
+      }
+      // 15. Find text on current page: Ctrl+F | Cmd+F
+      else if (ctrlOrCmd && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setIsFindOpen(true);
+      }
+
+      // PAGE NAVIGATION & SCROLLING
+      // 16. Go back one page: Alt+Left | Cmd+Left | Cmd+[
+      else if ((e.altKey && e.key === 'ArrowLeft') || (isMac && e.metaKey && (e.key === 'ArrowLeft' || e.key === '['))) {
         e.preventDefault();
         goBack();
       }
-      // Alt+Right — Forward
-      else if (e.altKey && e.key === 'ArrowRight') {
+      // 17. Go forward one page: Alt+Right | Cmd+Right | Cmd+]
+      else if ((e.altKey && e.key === 'ArrowRight') || (isMac && e.metaKey && (e.key === 'ArrowRight' || e.key === ']'))) {
         e.preventDefault();
         goForward();
       }
-      // Ctrl+L — Focus address bar
-      else if (ctrlOrCmd && e.key === 'l') {
+      // 18. Hard reload (ignore cache): Ctrl+F5 | Ctrl+Shift+R | Cmd+Shift+R
+      else if ((ctrlOrCmd && e.shiftKey && e.key.toLowerCase() === 'r') || (ctrlOrCmd && e.key === 'F5')) {
         e.preventDefault();
-        document.querySelector('input[type="text"].no-drag')?.focus();
-        document.querySelector('input[type="text"].no-drag')?.select();
+        reloadTab(activeTabId, true);
+      }
+      // 19. Reload current page: F5 | Ctrl+R | Cmd+R
+      else if ((ctrlOrCmd && !e.shiftKey && e.key.toLowerCase() === 'r') || e.key === 'F5') {
+        e.preventDefault();
+        reloadTab(activeTabId, false);
+      }
+      // 20. Stop loading: Esc
+      else if (e.key === 'Escape') {
+        if (activeTab?.isLoading) {
+          e.preventDefault();
+          stopTabLoading(activeTabId);
+        }
+        if (isFindOpen) {
+          setIsFindOpen(false);
+          const webview = webviewRefs.current[activeTabId];
+          webview?.stopFindInPage?.('clearSelection');
+        }
+      }
+      // 21. Scrolling: Space / Shift+Space / Home / End (when not inside an input)
+      else if (!isInputFocused) {
+        const webview = webviewRefs.current[activeTabId];
+        if (e.key === ' ' && !e.shiftKey) {
+          e.preventDefault();
+          webview?.executeJavaScript?.('window.scrollBy({ top: window.innerHeight * 0.85, behavior: "smooth" })');
+        } else if (e.key === ' ' && e.shiftKey) {
+          e.preventDefault();
+          webview?.executeJavaScript?.('window.scrollBy({ top: -window.innerHeight * 0.85, behavior: "smooth" })');
+        } else if (e.key === 'Home' || (isMac && e.metaKey && e.key === 'ArrowUp')) {
+          e.preventDefault();
+          webview?.executeJavaScript?.('window.scrollTo({ top: 0, behavior: "smooth" })');
+        } else if (e.key === 'End' || (isMac && e.metaKey && e.key === 'ArrowDown')) {
+          e.preventDefault();
+          webview?.executeJavaScript?.('window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" })');
+        }
+      }
+
+      // BROWSER FEATURES, BOOKMARKS & ZOOM
+      // 22. Bookmark current page: Ctrl+D | Cmd+D
+      if (ctrlOrCmd && !e.shiftKey && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        if (activeTab && activeTab.url !== 'about:blank') {
+          toggleBookmark(activeTab.url, activeTab.title, activeTab.favicon);
+        }
+      }
+      // 23. Bookmark all open tabs: Ctrl+Shift+D | Cmd+Shift+D
+      else if (ctrlOrCmd && e.shiftKey && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        bookmarkAllOpenTabs();
+      }
+      // 24. Show / hide Bookmarks bar: Ctrl+Shift+B | Cmd+Shift+B
+      else if (ctrlOrCmd && e.shiftKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        toggleBookmarksBar();
+      }
+      // 25. Open Bookmark Manager: Ctrl+Shift+O | Cmd+Option+B
+      else if ((ctrlOrCmd && e.shiftKey && e.key.toLowerCase() === 'o') || (isMac && e.metaKey && e.altKey && e.key.toLowerCase() === 'b')) {
+        e.preventDefault();
+        setIsBookmarksOpen(true);
+      }
+      // 26. Open History: Ctrl+H | Cmd+Y (Firefox: Cmd+Shift+H)
+      else if ((ctrlOrCmd && !e.shiftKey && e.key.toLowerCase() === 'h') || (isMac && e.metaKey && e.key.toLowerCase() === 'y') || (isMac && e.metaKey && e.shiftKey && e.key.toLowerCase() === 'h')) {
+        e.preventDefault();
+        setIsHistoryOpen(true);
+      }
+      // 27. Open Downloads: Ctrl+J | Cmd+Shift+J (Safari/Firefox: Cmd+J)
+      else if ((ctrlOrCmd && !e.shiftKey && e.key.toLowerCase() === 'j') || (isMac && e.metaKey && e.shiftKey && e.key.toLowerCase() === 'j')) {
+        e.preventDefault();
+        setIsDownloadsOpen(prev => !prev);
+      }
+      // 28. Open Clear Browsing Data dialog: Ctrl+Shift+Delete | Cmd+Shift+Delete
+      else if (ctrlOrCmd && e.shiftKey && (e.key === 'Delete' || e.key === 'Backspace')) {
+        e.preventDefault();
+        setIsSettingsOpen(true);
+      }
+      // 29. Zoom In: Ctrl + + / Ctrl + = / Ctrl + NumpadAdd
+      else if (ctrlOrCmd && (e.key === '+' || e.key === '=' || e.key === 'Add')) {
+        e.preventDefault();
+        zoomIn();
+      }
+      // 30. Zoom Out: Ctrl + - / Ctrl + _ / Ctrl + NumpadSubtract
+      else if (ctrlOrCmd && (e.key === '-' || e.key === '_' || e.key === 'Subtract')) {
+        e.preventDefault();
+        zoomOut();
+      }
+      // 31. Reset Zoom: Ctrl + 0 / Ctrl + Numpad0
+      else if (ctrlOrCmd && (e.key === '0' || e.key === 'Numpad0')) {
+        e.preventDefault();
+        zoomReset();
+      }
+      // 32. Toggle Fullscreen: F11 | Ctrl+Cmd+F
+      else if (e.key === 'F11' || (isMac && e.ctrlKey && e.metaKey && e.key.toLowerCase() === 'f')) {
+        e.preventDefault();
+        window.electronAPI?.toggleFullscreen?.();
+      }
+      // 33. Print current page: Ctrl+P | Cmd+P
+      else if (ctrlOrCmd && !e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        printActivePage();
+      }
+      // 34. Save current page: Ctrl+S | Cmd+S
+      else if (ctrlOrCmd && !e.shiftKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        saveActivePage();
+      }
+
+      // DEVELOPER TOOLS
+      // 35. Developer Tools: F12 | Ctrl+Shift+I | Cmd+Option+I
+      else if (e.key === 'F12' || (ctrlOrCmd && e.shiftKey && e.key.toLowerCase() === 'i') || (isMac && e.metaKey && e.altKey && e.key.toLowerCase() === 'i')) {
+        e.preventDefault();
+        toggleDevTools();
+      }
+      // 36. Inspect Element: Ctrl+Shift+C | Cmd+Shift+C
+      else if (ctrlOrCmd && e.shiftKey && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        inspectElement();
+      }
+      // 37. JavaScript Console: Ctrl+Shift+J | Cmd+Option+J
+      else if ((ctrlOrCmd && e.shiftKey && e.key.toLowerCase() === 'j') || (isMac && e.metaKey && e.altKey && e.key.toLowerCase() === 'j')) {
+        e.preventDefault();
+        openConsole();
+      }
+      // 38. View Page Source: Ctrl+U | Cmd+Option+U
+      else if (ctrlOrCmd && !e.shiftKey && e.key.toLowerCase() === 'u') {
+        e.preventDefault();
+        viewSource();
       }
     }
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [tabs, activeTabId]);
+  }, [tabs, activeTabId, closedTabsStack, isFindOpen, zoomLevel, settings.bookmarks_bar_visible]);
 
   // History operations (strictly disabled in incognito)
   const logHistory = async (url, title, favicon) => {
@@ -594,6 +1076,51 @@ export function BrowserProvider({ children }) {
     return { success: true, message: 'Web storage cleared' };
   };
 
+  // Download Actions
+  const pauseDownload = async (id) => {
+    if (window.electronAPI?.pauseDownload) {
+      await window.electronAPI.pauseDownload(id);
+      setDownloads(prev => prev.map(d => (d.id === id ? { ...d, isPaused: true } : d)));
+    }
+  };
+
+  const resumeDownload = async (id) => {
+    if (window.electronAPI?.resumeDownload) {
+      await window.electronAPI.resumeDownload(id);
+      setDownloads(prev => prev.map(d => (d.id === id ? { ...d, isPaused: false } : d)));
+    }
+  };
+
+  const cancelDownload = async (id) => {
+    if (window.electronAPI?.cancelDownload) {
+      await window.electronAPI.cancelDownload(id);
+      setDownloads(prev => prev.map(d => (d.id === id ? { ...d, state: 'cancelled' } : d)));
+    }
+  };
+
+  const openDownloadedFile = async (filePath) => {
+    if (window.electronAPI?.openDownloadedFile) {
+      return await window.electronAPI.openDownloadedFile(filePath);
+    }
+  };
+
+  const showInFolder = async (filePath) => {
+    if (window.electronAPI?.showInFolder) {
+      return await window.electronAPI.showInFolder(filePath);
+    }
+  };
+
+  const clearDownloads = () => {
+    setDownloads(prev => prev.filter(d => d.state === 'progressing'));
+    if (!isIncognitoWindow) {
+      localStorage.removeItem('ai_browser_downloads');
+    }
+  };
+
+  const removeDownloadItem = (id) => {
+    setDownloads(prev => prev.filter(d => d.id !== id));
+  };
+
   return (
     <BrowserContext.Provider
       value={{
@@ -606,6 +1133,16 @@ export function BrowserProvider({ children }) {
         setActiveTabId,
         addTab,
         closeTab,
+        reopenLastClosedTab,
+        switchNextTab,
+        switchPrevTab,
+        jumpToTab,
+        jumpToLastTab,
+        openNewWindow,
+        closeCurrentWindow,
+        minimizeCurrentWindow,
+        quitApp,
+        stopTabLoading,
         updateTab,
         navigateTo,
         reloadTab,
@@ -614,6 +1151,21 @@ export function BrowserProvider({ children }) {
         goHome,
         webviewRefs,
         formatUrlOrQuery,
+
+        isFindOpen,
+        setIsFindOpen,
+        zoomLevel,
+        zoomIn,
+        zoomOut,
+        zoomReset,
+        toggleBookmarksBar,
+        bookmarkAllOpenTabs,
+        toggleDevTools,
+        openConsole,
+        inspectElement,
+        viewSource,
+        printActivePage,
+        saveActivePage,
 
         settings,
         saveSettings,
@@ -661,6 +1213,18 @@ export function BrowserProvider({ children }) {
         setIsAuthOpen,
         isSidePanelOpen,
         setIsSidePanelOpen,
+
+        downloads,
+        setDownloads,
+        isDownloadsOpen,
+        setIsDownloadsOpen,
+        pauseDownload,
+        resumeDownload,
+        cancelDownload,
+        openDownloadedFile,
+        showInFolder,
+        clearDownloads,
+        removeDownloadItem,
 
         clearBrowsingCache
       }}

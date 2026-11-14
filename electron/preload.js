@@ -28,6 +28,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Separate Incognito Browser Window
   openIncognitoWindow: () => ipcRenderer.invoke('open-incognito-window'),
 
+  // Open New Window (Ctrl+N)
+  openNewWindow: () => ipcRenderer.invoke('open-new-window'),
+
+  // Quit Application (Ctrl+Shift+Q)
+  quitApp: () => ipcRenderer.invoke('app-quit'),
+
+  // Print Page (Ctrl+P)
+  printPage: () => ipcRenderer.invoke('print-page'),
+
   // Separate Profile Browser Window
   openProfileWindow: (profileId, profileName) => ipcRenderer.invoke('open-profile-window', { profileId, profileName }),
 
@@ -38,4 +47,27 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Fullscreen
   toggleFullscreen: () => ipcRenderer.invoke('toggle-fullscreen'),
   isFullscreen: () => ipcRenderer.invoke('is-fullscreen'),
+
+  // Downloads management
+  onDownloadStarted: (callback) => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('download-started', handler);
+    return () => ipcRenderer.removeListener('download-started', handler);
+  },
+  onDownloadProgress: (callback) => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('download-progress', handler);
+    return () => ipcRenderer.removeListener('download-progress', handler);
+  },
+  onDownloadCompleted: (callback) => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('download-completed', handler);
+    return () => ipcRenderer.removeListener('download-completed', handler);
+  },
+  pauseDownload: (id) => ipcRenderer.invoke('download-pause', id),
+  resumeDownload: (id) => ipcRenderer.invoke('download-resume', id),
+  cancelDownload: (id) => ipcRenderer.invoke('download-cancel', id),
+  openDownloadedFile: (filePath) => ipcRenderer.invoke('download-open-file', filePath),
+  showInFolder: (filePath) => ipcRenderer.invoke('download-show-in-folder', filePath),
+  getDownloadsPath: () => ipcRenderer.invoke('get-downloads-path'),
 });

@@ -60,6 +60,226 @@ export default function WebviewContainer() {
   );
 }
 
+function getChromeErrorInfo(errorCode, errorDescription, url) {
+  let hostname = '';
+  try {
+    hostname = new URL(url).hostname || url;
+  } catch {
+    hostname = url || 'This site';
+  }
+
+  let codeName = errorDescription || 'ERR_CONNECTION_FAILED';
+  let message = `${hostname} took too long to respond.`;
+  let suggestions = [
+    'Checking the connection',
+    'Checking the proxy and the firewall',
+    'Running Windows Network Diagnostics'
+  ];
+
+  if (errorCode === -105 || codeName.includes('NAME_NOT_RESOLVED') || codeName.includes('NXDOMAIN')) {
+    codeName = 'DNS_PROBE_FINISHED_NXDOMAIN';
+    message = `Check if there is a typo in ${hostname}.`;
+    suggestions = [
+      `If spelling is correct, try running Windows Network Diagnostics.`,
+      'Checking the proxy, firewall, and DNS configuration'
+    ];
+  } else if (errorCode === -106 || codeName.includes('INTERNET_DISCONNECTED')) {
+    codeName = 'ERR_INTERNET_DISCONNECTED';
+    message = 'Try: Checking the network cables, modem, and router';
+    suggestions = [
+      'Reconnecting to Wi-Fi',
+      'Running Windows Network Diagnostics'
+    ];
+  } else if (errorCode === -102 || codeName.includes('CONNECTION_REFUSED')) {
+    codeName = 'ERR_CONNECTION_REFUSED';
+    message = `${hostname} refused to connect.`;
+    suggestions = [
+      'Checking the connection',
+      'Checking the proxy and the firewall'
+    ];
+  } else if (errorCode === -118 || codeName.includes('TIMED_OUT')) {
+    codeName = 'ERR_CONNECTION_TIMED_OUT';
+    message = `${hostname} took too long to respond.`;
+    suggestions = [
+      'Checking the connection',
+      'Checking the proxy and the firewall'
+    ];
+  } else if (errorCode === -109 || codeName.includes('ADDRESS_UNREACHABLE')) {
+    codeName = 'ERR_ADDRESS_UNREACHABLE';
+    message = `${hostname} is unreachable.`;
+  } else if (errorCode <= -200 && errorCode >= -202) {
+    codeName = 'ERR_CERT_COMMON_NAME_INVALID';
+    message = `Your connection to ${hostname} is not private.`;
+    suggestions = [
+      'The site may be configured incorrectly',
+      'Attackers might be trying to steal your information'
+    ];
+  }
+
+  return { hostname, codeName, message, suggestions };
+}
+
+function ChromeErrorPage({ loadError, onReload }) {
+  const { hostname, codeName, message, suggestions } = getChromeErrorInfo(
+    loadError?.code,
+    loadError?.description,
+    loadError?.url
+  );
+
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        width: '100%',
+        height: '100%',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: 'var(--bg-base, #202124)',
+        color: 'var(--text-primary, #e8eaed)',
+        fontFamily: 'Segoe UI, Roboto, Helvetica, Arial, sans-serif',
+        padding: '40px 24px',
+        overflowY: 'auto',
+        userSelect: 'text',
+        zIndex: 10
+      }}
+    >
+      <div
+        style={{
+          maxWidth: '560px',
+          width: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'flex-start',
+          gap: '16px'
+        }}
+      >
+        {/* Chrome Folded Document with Sad Face Icon */}
+        <div style={{ marginBottom: '6px' }}>
+          <svg width="56" height="56" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path
+              d="M12 6C9.79086 6 8 7.79086 8 10V38C8 40.2091 9.79086 42 12 42H36C38.2091 42 40 40.2091 40 38V18L28 6H12Z"
+              stroke="#9aa0a6"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M28 6V18H40"
+              stroke="#9aa0a6"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <circle cx="18" cy="25" r="1.8" fill="#9aa0a6" />
+            <circle cx="28" cy="25" r="1.8" fill="#9aa0a6" />
+            <path
+              d="M18 33C19.8 30.5 22.5 29.5 24.5 29.5C26.5 29.5 29.2 30.5 31 33"
+              stroke="#9aa0a6"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+            />
+          </svg>
+        </div>
+
+        {/* Main Heading */}
+        <h1
+          style={{
+            fontSize: '24px',
+            fontWeight: 500,
+            margin: 0,
+            color: 'var(--text-primary, #e8eaed)',
+            letterSpacing: '-0.2px'
+          }}
+        >
+          This site can’t be reached
+        </h1>
+
+        {/* Subtitle / Hostname Explanation */}
+        <div
+          style={{
+            fontSize: '14px',
+            color: 'var(--text-secondary, #9aa0a6)',
+            lineHeight: 1.6
+          }}
+        >
+          {message}
+        </div>
+
+        {/* Suggestions List */}
+        {suggestions && suggestions.length > 0 && (
+          <div style={{ marginTop: '4px', width: '100%' }}>
+            <div
+              style={{
+                fontSize: '14px',
+                color: 'var(--text-secondary, #9aa0a6)',
+                marginBottom: '8px'
+              }}
+            >
+              Try:
+            </div>
+            <ul
+              style={{
+                margin: '0',
+                paddingLeft: '22px',
+                fontSize: '14px',
+                color: 'var(--text-secondary, #9aa0a6)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+                lineHeight: 1.5
+              }}
+            >
+              {suggestions.map((item, idx) => (
+                <li key={idx}>{item}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* Blue Reload Button (Chrome style) */}
+        <div style={{ marginTop: '16px' }}>
+          <button
+            onClick={onReload}
+            style={{
+              background: '#1a73e8',
+              color: '#ffffff',
+              border: 'none',
+              padding: '9px 24px',
+              borderRadius: '4px',
+              fontSize: '13px',
+              fontWeight: 500,
+              cursor: 'pointer',
+              transition: 'background 0.15s ease',
+              boxShadow: '0 1px 3px rgba(0,0,0,0.2)'
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.background = '#1557b0')}
+            onMouseLeave={(e) => (e.currentTarget.style.background = '#1a73e8')}
+          >
+            Reload
+          </button>
+        </div>
+
+        {/* Chromium Error Code Label */}
+        <div
+          style={{
+            marginTop: '24px',
+            fontSize: '11px',
+            color: 'var(--text-muted, #70757a)',
+            fontFamily: 'Consolas, monospace',
+            letterSpacing: '0.5px'
+          }}
+        >
+          {codeName}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function WebviewItem({
   tab,
   isActive,
@@ -71,6 +291,19 @@ function WebviewItem({
 }) {
   const elRef = useRef(null);
 
+  const handleReload = () => {
+    updateTab(tab.id, { loadError: null, isLoading: true });
+    const webview = elRef.current;
+    if (webview) {
+      try {
+        const p = webview.loadURL(tab.loadError?.url || tab.url);
+        if (p?.catch) p.catch(() => {});
+      } catch {
+        webview.reload();
+      }
+    }
+  };
+
   useEffect(() => {
     const webview = elRef.current;
     if (!webview) return;
@@ -78,7 +311,7 @@ function WebviewItem({
     webviewRefs.current[tab.id] = webview;
 
     const handleDidStartLoading = () => {
-      updateTab(tab.id, { isLoading: true });
+      updateTab(tab.id, { isLoading: true, loadError: null });
     };
 
     const handleDidStopLoading = () => {
@@ -90,13 +323,13 @@ function WebviewItem({
     };
 
     const handlePageTitleUpdated = (e) => {
-      if (e.title) {
+      if (e.title && !tab.loadError) {
         updateTab(tab.id, { title: e.title });
       }
     };
 
     const handlePageFaviconUpdated = (e) => {
-      if (e.favicons && e.favicons.length > 0) {
+      if (e.favicons && e.favicons.length > 0 && !tab.loadError) {
         updateTab(tab.id, { favicon: e.favicons[0] });
       }
     };
@@ -105,6 +338,7 @@ function WebviewItem({
       if (e.url && !e.url.startsWith('about:')) {
         updateTab(tab.id, {
           url: e.url,
+          loadError: null,
           canGoBack: webview.canGoBack ? webview.canGoBack() : false,
           canGoForward: webview.canGoForward ? webview.canGoForward() : false
         });
@@ -118,6 +352,7 @@ function WebviewItem({
       if (e.url && !e.url.startsWith('about:')) {
         updateTab(tab.id, {
           url: e.url,
+          loadError: null,
           canGoBack: webview.canGoBack ? webview.canGoBack() : false,
           canGoForward: webview.canGoForward ? webview.canGoForward() : false
         });
@@ -131,11 +366,22 @@ function WebviewItem({
     };
 
     const handleDidFailLoad = (e) => {
-      if (e.errorCode && e.errorCode !== -3) { // -3 is aborted navigation, ignore
+      // Ignore ERR_ABORTED (-3) which happens during standard redirects / page stops
+      if (e.errorCode && e.errorCode !== -3 && e.isMainFrame !== false) {
+        let hostname = '';
+        try {
+          hostname = new URL(e.validatedURL || tab.url).hostname;
+        } catch {
+          hostname = e.validatedURL || tab.url;
+        }
         updateTab(tab.id, {
           isLoading: false,
-          title: 'Page Load Error',
-          loadError: { code: e.errorCode, description: e.errorDescription, url: e.validatedURL }
+          title: hostname ? `${hostname} - Error` : 'This site can’t be reached',
+          loadError: {
+            code: e.errorCode,
+            description: e.errorDescription,
+            url: e.validatedURL || tab.url
+          }
         });
       }
     };
@@ -159,25 +405,35 @@ function WebviewItem({
       webview.removeEventListener('new-window', handleNewWindow);
       webview.removeEventListener('did-fail-load', handleDidFailLoad);
     };
-  }, [tab.id, tab.isIncognito]);
+  }, [tab.id, tab.isIncognito, tab.loadError]);
 
   // Determine partition: in-memory for incognito, persistent per profile
   const partition = tab.isIncognito
     ? 'in-memory-incognito'
     : `persist:profile_${activeProfileId}`;
 
+  const chromeUserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
   return (
-    <webview
-      ref={elRef}
-      src={tab.url}
-      partition={partition}
-      style={{
-        width: '100%',
-        height: '100%',
-        border: 'none',
-        display: 'flex'
-      }}
-      allowpopups="true"
-    />
+    <div style={{ width: '100%', height: '100%', position: 'relative' }}>
+      {/* Chrome "This site can’t be reached" Error Page */}
+      {tab.loadError && (
+        <ChromeErrorPage loadError={tab.loadError} onReload={handleReload} />
+      )}
+
+      <webview
+        ref={elRef}
+        src={tab.url}
+        partition={partition}
+        useragent={chromeUserAgent}
+        style={{
+          width: '100%',
+          height: '100%',
+          border: 'none',
+          display: tab.loadError ? 'none' : 'flex'
+        }}
+        allowpopups="true"
+      />
+    </div>
   );
 }

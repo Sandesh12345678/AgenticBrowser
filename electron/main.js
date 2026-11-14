@@ -1,9 +1,87 @@
-const { app, BrowserWindow, ipcMain, session, globalShortcut } = require('electron');
+const { app, BrowserWindow, ipcMain, session, globalShortcut, shell } = require('electron');
 const path = require('path');
+const fs = require('fs');
 
 let mainWindow = null;
 const openWindows = new Set();
 const profileWindows = new Map(); // profileId -> BrowserWindow
+
+const chromeUserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+// Active Downloads tracking: id -> DownloadItem
+const activeDownloads = new Map();
+const registeredSessions = new WeakSet();
+
+function registerDownloadHandler(sess) {
+  if (!sess || registeredSessions.has(sess)) return;
+  registeredSessions.add(sess);
+
+  sess.on('will-download', (event, item, webContents) => {
+    const id = 'dl-' + Date.now() + '-' + Math.random().toString(36).substring(2, 8);
+    activeDownloads.set(id, item);
+
+    const filename = item.getFilename();
+    const url = item.getURL();
+    const mimeType = item.getMimeType();
+    const startTime = Date.now();
+
+    const makePayload = (state) => ({
+      id,
+      filename,
+      savePath: item.getSavePath(),
+      url,
+      mimeType,
+      receivedBytes: item.getReceivedBytes(),
+      totalBytes: item.getTotalBytes(),
+      state: state || item.getState(),
+      isPaused: item.isPaused(),
+      canResume: item.canResume(),
+      startTime
+    });
+
+    // Notify all windows of new download
+    BrowserWindow.getAllWindows().forEach((w) => {
+      if (!w.isDestroyed()) {
+        w.webContents.send('download-started', {
+          ...makePayload('progressing'),
+          speed: 0
+        });
+      }
+    });
+
+    let lastBytes = 0;
+    let lastTime = Date.now();
+
+    item.on('updated', (updateEvent, state) => {
+      const now = Date.now();
+      const timeDiff = (now - lastTime) / 1000;
+      const bytesDiff = item.getReceivedBytes() - lastBytes;
+      const speed = timeDiff > 0 ? Math.round(bytesDiff / timeDiff) : 0;
+      lastBytes = item.getReceivedBytes();
+      lastTime = now;
+
+      BrowserWindow.getAllWindows().forEach((w) => {
+        if (!w.isDestroyed()) {
+          w.webContents.send('download-progress', {
+            ...makePayload(state),
+            speed
+          });
+        }
+      });
+    });
+
+    item.once('done', (doneEvent, state) => {
+      BrowserWindow.getAllWindows().forEach((w) => {
+        if (!w.isDestroyed()) {
+          w.webContents.send('download-completed', {
+            ...makePayload(state),
+            speed: 0
+          });
+        }
+      });
+    });
+  });
+}
 
 function setupWebviewSecurity(win) {
   win.webContents.on('will-attach-webview', (event, webPreferences, params) => {
@@ -11,10 +89,19 @@ function setupWebviewSecurity(win) {
     webPreferences.nodeIntegration = false;
     webPreferences.contextIsolation = true;
     webPreferences.allowRunningInsecureContent = false;
+    params.useragent = chromeUserAgent;
   });
 }
 
-const fs = require('fs');
+// Ensure all session partitions (profiles, incognito) use clean Chrome User-Agent and strip Electron header
+app.on('session-created', (sess) => {
+  sess.setUserAgent(chromeUserAgent);
+  sess.webRequest.onBeforeSendHeaders((details, callback) => {
+    details.requestHeaders['User-Agent'] = chromeUserAgent;
+    callback({ requestHeaders: details.requestHeaders });
+  });
+  registerDownloadHandler(sess);
+});
 
 const isDev = process.argv.includes('--dev') || process.env.NODE_ENV === 'development';
 
@@ -35,6 +122,8 @@ function loadWindowContent(win, options = {}) {
   // Log renderer console messages to terminal for quick debugging (Electron 35 compatible)
   win.webContents.on('console-message', (event) => {
     const msg = event?.message || (typeof event === 'string' ? event : '');
+    // Ignore harmless ERR_ABORTED (-3) on redirects (e.g. Google login, OAuth redirects)
+    if (msg.includes('(-3)') || msg.includes('ERR_ABORTED')) return;
     if (msg) console.log(`[Renderer] ${msg}`);
   });
 
@@ -179,8 +268,12 @@ function createProfileWindow(profileId, profileName = '') {
 
 // App lifecycle
 app.whenReady().then(() => {
-  const chromeUserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
   session.defaultSession.setUserAgent(chromeUserAgent);
+  session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
+    details.requestHeaders['User-Agent'] = chromeUserAgent;
+    callback({ requestHeaders: details.requestHeaders });
+  });
+  registerDownloadHandler(session.defaultSession);
 
   createWindow();
 
@@ -197,6 +290,13 @@ app.whenReady().then(() => {
       const focused = BrowserWindow.getFocusedWindow() || mainWindow;
       if (focused) focused.webContents.toggleDevTools();
     });
+    globalShortcut.register('F11', () => {
+      const focused = BrowserWindow.getFocusedWindow() || mainWindow;
+      if (focused) focused.setFullScreen(!focused.isFullScreen());
+    });
+    globalShortcut.register('CommandOrControl+Shift+Q', () => {
+      app.quit();
+    });
   } catch (err) {
     console.warn('Failed to register global shortcuts:', err);
   }
@@ -211,9 +311,7 @@ app.on('will-quit', () => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
+  app.quit();
 });
 
 // Helper to get target window from event sender
@@ -240,6 +338,25 @@ ipcMain.handle('open-profile-window', (event, { profileId, profileName }) => {
   return { success: true, windowId: win.id };
 });
 
+// Open New Window Handler (Ctrl+N)
+ipcMain.handle('open-new-window', () => {
+  createWindow();
+  return { success: true };
+});
+
+// Quit App Handler (Ctrl+Shift+Q / Cmd+Q)
+ipcMain.handle('app-quit', () => {
+  app.quit();
+});
+
+// Print Page Handler (Ctrl+P)
+ipcMain.handle('print-page', (event) => {
+  const win = getTargetWindow(event);
+  if (win) {
+    win.webContents.print();
+  }
+});
+
 // Window control handlers (dynamic for active window)
 ipcMain.handle('window-minimize', (event) => {
   const win = getTargetWindow(event);
@@ -260,7 +377,11 @@ ipcMain.handle('window-maximize', (event) => {
 
 ipcMain.handle('window-close', (event) => {
   const win = getTargetWindow(event);
-  if (win) win.close();
+  if (win) {
+    win.close();
+  } else {
+    app.quit();
+  }
 });
 
 ipcMain.handle('window-is-maximized', (event) => {
@@ -363,4 +484,63 @@ ipcMain.handle('window-bounce', (event) => {
   const win = getTargetWindow(event);
   return win ? win.isMaximized() : false;
 });
+
+// ================= DOWNLOADS MANAGEMENT IPC =================
+ipcMain.handle('download-pause', (event, id) => {
+  const item = activeDownloads.get(id);
+  if (item && item.getState() === 'progressing') {
+    item.pause();
+    return { success: true };
+  }
+  return { success: false, error: 'Item not found or cannot be paused' };
+});
+
+ipcMain.handle('download-resume', (event, id) => {
+  const item = activeDownloads.get(id);
+  if (item && item.canResume()) {
+    item.resume();
+    return { success: true };
+  }
+  return { success: false, error: 'Item not found or cannot be resumed' };
+});
+
+ipcMain.handle('download-cancel', (event, id) => {
+  const item = activeDownloads.get(id);
+  if (item) {
+    item.cancel();
+    activeDownloads.delete(id);
+    return { success: true };
+  }
+  return { success: false, error: 'Item not found' };
+});
+
+ipcMain.handle('download-open-file', async (event, filePath) => {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return { success: false, error: 'File does not exist' };
+  }
+  try {
+    const res = await shell.openPath(filePath);
+    return { success: !res, error: res };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle('download-show-in-folder', (event, filePath) => {
+  if (filePath && fs.existsSync(filePath)) {
+    shell.showItemInFolder(filePath);
+    return { success: true };
+  }
+  const dlDir = app.getPath('downloads');
+  if (fs.existsSync(dlDir)) {
+    shell.openPath(dlDir);
+    return { success: true };
+  }
+  return { success: false, error: 'Path does not exist' };
+});
+
+ipcMain.handle('get-downloads-path', () => {
+  return app.getPath('downloads');
+});
+
 

@@ -5,7 +5,6 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
-import authRoutes from './routes/auth.js';
 import historyRoutes from './routes/history.js';
 import bookmarksRoutes from './routes/bookmarks.js';
 import settingsRoutes from './routes/settings.js';
@@ -35,7 +34,6 @@ app.use((req, res, next) => {
 });
 
 // Route Handlers
-app.use('/api/auth', authRoutes);
 app.use('/api/history', historyRoutes);
 app.use('/api/bookmarks', bookmarksRoutes);
 app.use('/api/settings', settingsRoutes);

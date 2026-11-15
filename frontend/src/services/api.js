@@ -3,11 +3,9 @@ const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api'
 class ApiService {
   async request(endpoint, options = {}) {
     const url = `${API_BASE_URL}${endpoint}`;
-    const token = localStorage.getItem('nexus_auth_token');
     
     const headers = {
       'Content-Type': 'application/json',
-      ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
       ...options.headers,
     };
 
@@ -140,29 +138,6 @@ class ApiService {
       method: 'POST',
       body: JSON.stringify({ id })
     });
-  }
-
-  // Auth
-  async signUp(email, password, name) {
-    return this.request('/auth/signup', {
-      method: 'POST',
-      body: JSON.stringify({ email, password, name })
-    });
-  }
-
-  async signIn(email, password) {
-    return this.request('/auth/signin', {
-      method: 'POST',
-      body: JSON.stringify({ email, password })
-    });
-  }
-
-  async signOut() {
-    return this.request('/auth/signout', { method: 'POST' });
-  }
-
-  async getCurrentUser() {
-    return this.request('/auth/me');
   }
 
   async checkHealth() {

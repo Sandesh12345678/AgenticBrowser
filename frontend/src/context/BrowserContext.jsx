@@ -64,7 +64,6 @@ export function BrowserProvider({ children }) {
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isBookmarksOpen, setIsBookmarksOpen] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
-  const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [isSidePanelOpen, setIsSidePanelOpen] = useState(false);
 
   // Tabs state - In Incognito window, all tabs are incognito tabs
@@ -166,6 +165,23 @@ export function BrowserProvider({ children }) {
     };
   }, []);
 
+  // Listen for new tab creation from main process (e.g. Gmail account switching, target=_blank links)
+  useEffect(() => {
+    if (!window.electronAPI?.onOpenTab) return;
+    let lastUrl = '';
+    let lastTime = 0;
+    const unsub = window.electronAPI.onOpenTab(({ url, isIncognito }) => {
+      if (url) {
+        const now = Date.now();
+        if (url === lastUrl && now - lastTime < 500) return;
+        lastUrl = url;
+        lastTime = now;
+        addTab({ url, isIncognito: isIncognitoWindow || !!isIncognito });
+      }
+    });
+    return () => unsub?.();
+  }, [isIncognitoWindow]);
+
   // Initial load from backend API
   useEffect(() => {
     async function initData() {
@@ -235,21 +251,6 @@ export function BrowserProvider({ children }) {
         }
         if (scRes.status === 'fulfilled' && scRes.value?.data) {
           setShortcuts(scRes.value.data);
-        }
-
-        // Step 3: Restore auth session
-        const token = localStorage.getItem('nexus_auth_token');
-        if (token) {
-          try {
-            const userRes = await api.getCurrentUser();
-            if (userRes?.authenticated && userRes.user) {
-              setUser(userRes.user);
-            } else {
-              localStorage.removeItem('nexus_auth_token');
-            }
-          } catch {
-            localStorage.removeItem('nexus_auth_token');
-          }
         }
       } catch (err) {
         console.warn('Initial data load error:', err);
@@ -1071,7 +1072,7 @@ export function BrowserProvider({ children }) {
   // Clear cache via Electron API
   const clearBrowsingCache = async (options = { cache: true, cookies: true, storage: true }) => {
     if (window.electronAPI?.clearCache) {
-      return await window.electronAPI.clearCache(options);
+      return await window.electronAPI.clearCache({ ...options, profileId: activeProfileId });
     }
     return { success: true, message: 'Web storage cleared' };
   };
@@ -1198,9 +1199,6 @@ export function BrowserProvider({ children }) {
         updateProfile,
         deleteProfile,
 
-        user,
-        setUser,
-
         isSettingsOpen,
         setIsSettingsOpen,
         isHistoryOpen,
@@ -1209,8 +1207,6 @@ export function BrowserProvider({ children }) {
         setIsBookmarksOpen,
         isProfileOpen,
         setIsProfileOpen,
-        isAuthOpen,
-        setIsAuthOpen,
         isSidePanelOpen,
         setIsSidePanelOpen,
 

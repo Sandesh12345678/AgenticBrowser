@@ -1,12 +1,10 @@
-const { app, BrowserWindow, ipcMain, session, globalShortcut, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, session, globalShortcut, shell, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
 let mainWindow = null;
 const openWindows = new Set();
 const profileWindows = new Map(); // profileId -> BrowserWindow
-
-const chromeUserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 // Active Downloads tracking: id -> DownloadItem
 const activeDownloads = new Map();
@@ -89,18 +87,63 @@ function setupWebviewSecurity(win) {
     webPreferences.nodeIntegration = false;
     webPreferences.contextIsolation = true;
     webPreferences.allowRunningInsecureContent = false;
-    params.useragent = chromeUserAgent;
+    webPreferences.webSecurity = true;
   });
 }
 
-// Ensure all session partitions (profiles, incognito) use clean Chrome User-Agent and strip Electron header
-app.on('session-created', (sess) => {
-  sess.setUserAgent(chromeUserAgent);
-  sess.webRequest.onBeforeSendHeaders((details, callback) => {
-    details.requestHeaders['User-Agent'] = chromeUserAgent;
-    callback({ requestHeaders: details.requestHeaders });
-  });
+function configureSession(sess) {
+  if (!sess) return;
   registerDownloadHandler(sess);
+
+  // Modern permission handling: WebAuthn, clipboard, notifications, media, geolocation
+  sess.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const allowed = [
+      'clipboard-read',
+      'clipboard-sanitized-write',
+      'notifications',
+      'fullscreen',
+      'pointerLock',
+      'media',
+      'geolocation',
+      'screen-wake-lock'
+    ];
+    if (allowed.includes(permission)) {
+      return callback(true);
+    }
+    callback(false);
+  });
+
+  sess.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    return true;
+  });
+}
+
+app.on('session-created', (sess) => {
+  configureSession(sess);
+});
+
+// Completely remove default application menu ("File, Edit, View, Window, Help")
+Menu.setApplicationMenu(null);
+
+// Strip any default Electron menus from all windows created (including popups)
+app.on('browser-window-created', (event, window) => {
+  window.setMenu(null);
+  window.removeMenu();
+});
+
+// Route all window open requests (OAuth flows, sign-in dialogs, target="_blank" links) directly into browser tabs
+app.on('web-contents-created', (event, contents) => {
+  if (contents.getType() === 'webview') {
+    contents.setWindowOpenHandler(({ url }) => {
+      if (url && !url.startsWith('about:blank')) {
+        const host = contents.hostWebContents;
+        if (host && !host.isDestroyed()) {
+          host.send('open-tab-from-main', { url });
+        }
+      }
+      return { action: 'deny' };
+    });
+  }
 });
 
 const isDev = process.argv.includes('--dev') || process.env.NODE_ENV === 'development';
@@ -161,7 +204,7 @@ function loadWindowContent(win, options = {}) {
 }
 
 function createWindow() {
-  mainWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     width: 1280,
     height: 840,
     minWidth: 900,
@@ -175,18 +218,26 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
-      webSecurity: false
+      webSecurity: true
     }
   });
 
-  openWindows.add(mainWindow);
-  setupWebviewSecurity(mainWindow);
-  loadWindowContent(mainWindow, false);
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    mainWindow = win;
+  }
 
-  mainWindow.on('closed', () => {
-    openWindows.delete(mainWindow);
-    mainWindow = null;
+  openWindows.add(win);
+  setupWebviewSecurity(win);
+  loadWindowContent(win, false);
+
+  win.on('closed', () => {
+    openWindows.delete(win);
+    if (mainWindow === win) {
+      mainWindow = openWindows.size > 0 ? Array.from(openWindows)[0] : null;
+    }
   });
+
+  return win;
 }
 
 function createIncognitoWindow() {
@@ -205,7 +256,7 @@ function createIncognitoWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
-      webSecurity: false,
+      webSecurity: true,
       partition: incognitoSessionId
     }
   });
@@ -248,7 +299,7 @@ function createProfileWindow(profileId, profileName = '') {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
-      webSecurity: false,
+      webSecurity: true,
       partition: `persist:profile_${profileId}` // Chrome-style storage partition isolation per profile
     }
   });
@@ -267,13 +318,8 @@ function createProfileWindow(profileId, profileName = '') {
 }
 
 // App lifecycle
-app.whenReady().then(() => {
-  session.defaultSession.setUserAgent(chromeUserAgent);
-  session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
-    details.requestHeaders['User-Agent'] = chromeUserAgent;
-    callback({ requestHeaders: details.requestHeaders });
-  });
-  registerDownloadHandler(session.defaultSession);
+app.whenReady().then(async () => {
+  configureSession(session.defaultSession);
 
   createWindow();
 
@@ -306,8 +352,11 @@ app.whenReady().then(() => {
   });
 });
 
-app.on('will-quit', () => {
+app.on('will-quit', async () => {
   globalShortcut.unregisterAll();
+  try {
+    await session.defaultSession.cookies.flushStore();
+  } catch {}
 });
 
 app.on('window-all-closed', () => {
@@ -317,10 +366,19 @@ app.on('window-all-closed', () => {
 // Helper to get target window from event sender
 function getTargetWindow(event) {
   if (event && event.sender) {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (win) return win;
+    const sender = event.sender.hostWebContents || event.sender;
+    const win = BrowserWindow.fromWebContents(sender);
+    if (win && !win.isDestroyed()) return win;
   }
-  return mainWindow || BrowserWindow.getFocusedWindow() || null;
+  const focused = BrowserWindow.getFocusedWindow();
+  if (focused && !focused.isDestroyed()) return focused;
+  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
+  if (openWindows.size > 0) {
+    for (const w of openWindows) {
+      if (w && !w.isDestroyed()) return w;
+    }
+  }
+  return null;
 }
 
 // ================= IPC HANDLERS =================
@@ -377,10 +435,8 @@ ipcMain.handle('window-maximize', (event) => {
 
 ipcMain.handle('window-close', (event) => {
   const win = getTargetWindow(event);
-  if (win) {
+  if (win && !win.isDestroyed()) {
     win.close();
-  } else {
-    app.quit();
   }
 });
 
@@ -392,21 +448,29 @@ ipcMain.handle('window-is-maximized', (event) => {
 // Cache & Browsing Data Management
 ipcMain.handle('clear-cache', async (event, options = {}) => {
   try {
+    const targetSession = options.profileId
+      ? session.fromPartition(`persist:profile_${options.profileId}`)
+      : session.defaultSession;
+
     const storagesToClear = [];
     if (options.cache !== false) {
-      await session.defaultSession.clearCache();
+      await targetSession.clearCache();
       storagesToClear.push('caches', 'cachestorage');
     }
     if (options.cookies) storagesToClear.push('cookies');
     if (options.storage) storagesToClear.push('localstorage', 'indexdb', 'websql');
 
     if (storagesToClear.length > 0) {
-      await session.defaultSession.clearStorageData({
+      await targetSession.clearStorageData({
         storages: storagesToClear
       });
     }
 
-    return { success: true, message: 'Browsing cache cleared successfully' };
+    try {
+      await targetSession.cookies.flushStore();
+    } catch {}
+
+    return { success: true, message: 'Browsing data cleared successfully' };
   } catch (err) {
     console.error('Failed to clear cache:', err);
     return { success: false, error: err.message };

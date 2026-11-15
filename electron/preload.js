@@ -48,6 +48,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   toggleFullscreen: () => ipcRenderer.invoke('toggle-fullscreen'),
   isFullscreen: () => ipcRenderer.invoke('is-fullscreen'),
 
+  // Listen for new tab creation from main process (e.g. Gmail account switching, target=_blank links)
+  onOpenTab: (callback) => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('open-tab-from-main', handler);
+    return () => ipcRenderer.removeListener('open-tab-from-main', handler);
+  },
+
   // Downloads management
   onDownloadStarted: (callback) => {
     const handler = (_event, data) => callback(data);

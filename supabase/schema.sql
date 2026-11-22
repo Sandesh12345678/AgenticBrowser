@@ -5,16 +5,55 @@
 -- Enable UUID extension if not already enabled
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
+-- 0. Dedicated Users Table (Multi-tenant browser login, OTP & password)
+CREATE TABLE IF NOT EXISTS public.users (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    email VARCHAR(255) UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    name VARCHAR(100) DEFAULT '',
+    last_login_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 0.1 OTP Codes Table (Email OTP login, signup & password reset)
+CREATE TABLE IF NOT EXISTS public.otp_codes (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    email VARCHAR(255) NOT NULL,
+    otp_code VARCHAR(10) NOT NULL,
+    purpose VARCHAR(50) NOT NULL, -- 'login', 'signup', 'forgot_password'
+    expires_at TIMESTAMPTZ NOT NULL,
+    used BOOLEAN DEFAULT false,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_otp_email_purpose ON public.otp_codes(email, purpose, used);
+
 -- 1. Profiles Table (supports multiple profiles & user accounts)
 CREATE TABLE IF NOT EXISTS public.profiles (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
+    user_id UUID REFERENCES public.users(id) ON DELETE CASCADE,
     name VARCHAR(100) NOT NULL DEFAULT 'Default User',
     avatar_url TEXT DEFAULT '',
     is_active BOOLEAN DEFAULT true,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- Ensure profiles.user_id references public.users(id) rather than auth.users(id)
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint c
+        JOIN pg_class t ON c.confrelid = t.oid
+        JOIN pg_namespace n ON t.relnamespace = n.oid
+        WHERE c.conname = 'profiles_user_id_fkey' 
+        AND n.nspname = 'auth' AND t.relname = 'users'
+    ) THEN
+        ALTER TABLE public.profiles DROP CONSTRAINT profiles_user_id_fkey;
+        ALTER TABLE public.profiles ADD CONSTRAINT profiles_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+    END IF;
+END $$;
 
 -- 2. Browser History Table
 CREATE TABLE IF NOT EXISTS public.browser_history (
@@ -73,21 +112,42 @@ CREATE INDEX IF NOT EXISTS idx_bookmarks_profile ON public.bookmarks(profile_id)
 CREATE INDEX IF NOT EXISTS idx_shortcuts_profile ON public.shortcuts(profile_id);
 
 -- Row Level Security (RLS) setup
+ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.otp_codes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.browser_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.bookmarks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.browser_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.shortcuts ENABLE ROW LEVEL SECURITY;
 
--- Allow public access for local desktop client or anon key (can be tightened with auth.uid() in production)
+DROP POLICY IF EXISTS "Allow all on users" ON public.users;
+CREATE POLICY "Allow all on users" ON public.users FOR ALL USING (true);
+
+DROP POLICY IF EXISTS "Allow all on otp_codes" ON public.otp_codes;
+CREATE POLICY "Allow all on otp_codes" ON public.otp_codes FOR ALL USING (true);
+
+DROP POLICY IF EXISTS "Allow select on profiles" ON public.profiles;
 CREATE POLICY "Allow select on profiles" ON public.profiles FOR SELECT USING (true);
+
+DROP POLICY IF EXISTS "Allow insert on profiles" ON public.profiles;
 CREATE POLICY "Allow insert on profiles" ON public.profiles FOR INSERT WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow update on profiles" ON public.profiles;
 CREATE POLICY "Allow update on profiles" ON public.profiles FOR UPDATE USING (true);
+
+DROP POLICY IF EXISTS "Allow delete on profiles" ON public.profiles;
 CREATE POLICY "Allow delete on profiles" ON public.profiles FOR DELETE USING (true);
 
+DROP POLICY IF EXISTS "Allow all on browser_history" ON public.browser_history;
 CREATE POLICY "Allow all on browser_history" ON public.browser_history FOR ALL USING (true);
+
+DROP POLICY IF EXISTS "Allow all on bookmarks" ON public.bookmarks;
 CREATE POLICY "Allow all on bookmarks" ON public.bookmarks FOR ALL USING (true);
+
+DROP POLICY IF EXISTS "Allow all on browser_settings" ON public.browser_settings;
 CREATE POLICY "Allow all on browser_settings" ON public.browser_settings FOR ALL USING (true);
+
+DROP POLICY IF EXISTS "Allow all on shortcuts" ON public.shortcuts;
 CREATE POLICY "Allow all on shortcuts" ON public.shortcuts FOR ALL USING (true);
 
 -- Insert a default profile and settings for instant out-of-the-box usage

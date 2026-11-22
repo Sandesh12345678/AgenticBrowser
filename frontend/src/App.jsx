@@ -11,6 +11,7 @@ import BookmarksModal from './components/BookmarksModal';
 import ProfileModal from './components/ProfileModal';
 import DownloadsModal from './components/DownloadsModal';
 import FindInPage from './components/FindInPage';
+import AuthModal from './components/AuthModal';
 
 export default function App() {
   return (
@@ -55,6 +56,7 @@ export default function App() {
         <BookmarksModal />
         <DownloadsModal />
         <ProfileModal />
+        <AuthModal />
       </div>
     </BrowserProvider>
   );

@@ -1,46 +1,354 @@
+import crypto from 'crypto';
 import { supabase, isSupabaseConfigured } from '../config/supabase.js';
 
+export const DEFAULT_USER_ID = '00000000-0000-0000-0000-000000000000';
 export const DEFAULT_PROFILE_ID = '00000000-0000-0000-0000-000000000001';
 
-// Local resilient storage for offline or fallback
+export function isValidUuid(id) {
+  return typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+}
+
+// In-Memory Multi-Tenant Resilient Store
 const localStore = {
-  profiles: [
+  users: [
     {
-      id: DEFAULT_PROFILE_ID,
-      name: 'Primary Profile',
-      avatar_url: '',
-      is_active: true,
-      created_at: new Date().toISOString()
+      id: DEFAULT_USER_ID,
+      email: 'demo@ai-browser.local',
+      password_hash: '',
+      name: 'Default User',
+      created_at: new Date().toISOString(),
+      last_login_at: new Date().toISOString()
     }
   ],
-  activeProfileId: DEFAULT_PROFILE_ID,
-  history: [],
-  bookmarks: [],
-  settings: {
-    [DEFAULT_PROFILE_ID]: {
-      profile_id: DEFAULT_PROFILE_ID,
-      search_engine: 'google',
-      home_page_url: 'about:blank',
-      startup_behavior: 'newtab',
-      theme: 'dark',
-      bookmarks_bar_visible: true,
-      do_not_track: true,
-      clear_cache_on_exit: false,
-      ai_sidepanel_enabled: true,
-      gemini_api_key: ''
-    }
-  },
-  shortcuts: []
+  otpCodes: [], // { id, email, otp_code, purpose, expires_at, used, created_at }
+  // Map of userId -> { profiles, activeProfileId, history, bookmarks, settings, shortcuts }
+  userStores: {}
 };
 
+function normalizeUserId(userId) {
+  if (!userId || !isValidUuid(userId)) return DEFAULT_USER_ID;
+  return userId;
+}
+
 function normalizeProfileId(id) {
-  if (!id || id === 'default-profile-1') return DEFAULT_PROFILE_ID;
+  if (!id) return null;
+  if (id === 'default-profile-1' || !isValidUuid(id)) return DEFAULT_PROFILE_ID;
   return id;
 }
 
-// ================= HISTORY OPERATIONS =================
-export async function getHistory(profileId, searchQuery = '', limit = 100) {
+/**
+ * Get or initialize an isolated data partition for a specific user.
+ * Guarantees 100% data separation between different browser accounts.
+ */
+function getUserStore(rawUserId) {
+  const userId = normalizeUserId(rawUserId);
+  if (!localStore.userStores[userId]) {
+    const userProfileId = userId === DEFAULT_USER_ID ? DEFAULT_PROFILE_ID : crypto.randomUUID();
+    localStore.userStores[userId] = {
+      profiles: [
+        {
+          id: userProfileId,
+          user_id: userId,
+          name: 'Primary Profile',
+          avatar_url: '#6366f1',
+          is_active: true,
+          created_at: new Date().toISOString()
+        }
+      ],
+      activeProfileId: userProfileId,
+      history: [],
+      bookmarks: [],
+      settings: {
+        [userProfileId]: {
+          profile_id: userProfileId,
+          user_id: userId,
+          search_engine: 'google',
+          home_page_url: 'about:blank',
+          startup_behavior: 'newtab',
+          theme: 'dark',
+          bookmarks_bar_visible: true,
+          do_not_track: true,
+          clear_cache_on_exit: false,
+          ai_sidepanel_enabled: true,
+          gemini_api_key: ''
+        }
+      },
+      shortcuts: []
+    };
+  }
+  return localStore.userStores[userId];
+}
+
+// Initialize default user store
+getUserStore(DEFAULT_USER_ID);
+
+// ================= USER & AUTHENTICATION OPERATIONS =================
+
+export async function findUserByEmail(email) {
+  if (!email) return null;
+  const cleanEmail = email.trim().toLowerCase();
+
+  if (isSupabaseConfigured) {
+    try {
+      const { data, error } = await supabase
+        .from('users')
+        .select('*')
+        .eq('email', cleanEmail)
+        .maybeSingle();
+
+      if (!error && data) return data;
+    } catch (err) {
+      console.warn('Supabase findUserByEmail failed:', err.message);
+    }
+  }
+
+  return localStore.users.find(u => u.email.toLowerCase() === cleanEmail) || null;
+}
+
+export async function findUserById(id) {
+  if (!id) return null;
+
+  if (isSupabaseConfigured) {
+    try {
+      const { data, error } = await supabase
+        .from('users')
+        .select('id, email, name, last_login_at, created_at')
+        .eq('id', id)
+        .maybeSingle();
+
+      if (!error && data) return data;
+    } catch (err) {
+      console.warn('Supabase findUserById failed:', err.message);
+    }
+  }
+
+  const u = localStore.users.find(user => user.id === id);
+  if (!u) return null;
+  const { password_hash, ...safeUser } = u;
+  return safeUser;
+}
+
+export async function createUser({ email, password_hash, name = '' }) {
+  const cleanEmail = email.trim().toLowerCase();
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+
+  if (isSupabaseConfigured) {
+    try {
+      const { data, error } = await supabase
+        .from('users')
+        .insert([{
+          email: cleanEmail,
+          password_hash,
+          name: name || cleanEmail.split('@')[0],
+          created_at: now
+        }])
+        .select();
+
+      if (!error && data && data[0]) {
+        const created = data[0];
+        // Auto-create primary profile in Supabase
+        const profId = crypto.randomUUID();
+        const { data: profData, error: profErr } = await supabase.from('profiles').insert([{
+          id: profId,
+          user_id: created.id,
+          name: 'Primary Profile',
+          avatar_url: '#6366f1',
+          is_active: true
+        }]).select();
+
+        if (profErr) {
+          console.warn('Supabase profile auto-create error:', profErr.message);
+        }
+
+        const activeProfileId = (profData && profData[0]) ? profData[0].id : profId;
+        const { error: setErr } = await supabase.from('browser_settings').insert([{
+          profile_id: activeProfileId,
+          search_engine: 'google',
+          theme: 'dark'
+        }]);
+
+        if (setErr) {
+          console.warn('Supabase settings auto-create error:', setErr.message);
+        }
+
+        const uStore = getUserStore(created.id);
+        if (profData && profData[0]) {
+          uStore.profiles = profData;
+          uStore.activeProfileId = activeProfileId;
+        }
+        return created;
+      }
+      console.warn('Supabase createUser error:', error?.message);
+    } catch (err) {
+      console.warn('Supabase createUser failed:', err.message);
+    }
+  }
+
+  const newUser = {
+    id,
+    email: cleanEmail,
+    password_hash,
+    name: name || cleanEmail.split('@')[0],
+    created_at: now,
+    last_login_at: now
+  };
+
+  localStore.users.push(newUser);
+  getUserStore(id); // Initialize isolated storage
+  return newUser;
+}
+
+export async function updateUserPassword(email, password_hash) {
+  const cleanEmail = email.trim().toLowerCase();
+  const now = new Date().toISOString();
+
+  if (isSupabaseConfigured) {
+    try {
+      const { data, error } = await supabase
+        .from('users')
+        .update({ password_hash, updated_at: now })
+        .eq('email', cleanEmail)
+        .select();
+
+      if (!error && data && data[0]) return data[0];
+    } catch (err) {
+      console.warn('Supabase updateUserPassword failed:', err.message);
+    }
+  }
+
+  const user = localStore.users.find(u => u.email.toLowerCase() === cleanEmail);
+  if (user) {
+    user.password_hash = password_hash;
+    user.updated_at = now;
+    return user;
+  }
+  return null;
+}
+
+export async function updateUserLastLogin(id) {
+  const now = new Date().toISOString();
+  if (isSupabaseConfigured) {
+    try {
+      await supabase.from('users').update({ last_login_at: now }).eq('id', id);
+    } catch {}
+  }
+  const user = localStore.users.find(u => u.id === id);
+  if (user) user.last_login_at = now;
+}
+
+// ================= OTP CODES OPERATIONS =================
+
+export async function saveOtp({ email, otp_code, purpose, expires_in_minutes = 10 }) {
+  const cleanEmail = email.trim().toLowerCase();
+  const id = 'otp-' + Date.now();
+  const expiresAt = new Date(Date.now() + expires_in_minutes * 60 * 1000).toISOString();
+  const now = new Date().toISOString();
+
+  // Invalidate any existing unused OTPs for this email and purpose
+  localStore.otpCodes.forEach(o => {
+    if (o.email === cleanEmail && o.purpose === purpose && !o.used) {
+      o.used = true;
+    }
+  });
+
+  if (isSupabaseConfigured) {
+    try {
+      await supabase
+        .from('otp_codes')
+        .update({ used: true })
+        .eq('email', cleanEmail)
+        .eq('purpose', purpose);
+
+      const { data, error } = await supabase
+        .from('otp_codes')
+        .insert([{
+          email: cleanEmail,
+          otp_code,
+          purpose,
+          expires_at: expiresAt,
+          used: false,
+          created_at: now
+        }])
+        .select();
+
+      if (!error && data && data[0]) return data[0];
+    } catch (err) {
+      console.warn('Supabase saveOtp failed:', err.message);
+    }
+  }
+
+  const otpRecord = {
+    id,
+    email: cleanEmail,
+    otp_code,
+    purpose,
+    expires_at: expiresAt,
+    used: false,
+    created_at: now
+  };
+
+  localStore.otpCodes.push(otpRecord);
+  return otpRecord;
+}
+
+export async function verifyAndConsumeOtp({ email, otp_code, purpose }) {
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanCode = (otp_code || '').trim();
+  const now = new Date();
+
+  if (isSupabaseConfigured) {
+    try {
+      const { data, error } = await supabase
+        .from('otp_codes')
+        .select('*')
+        .eq('email', cleanEmail)
+        .eq('purpose', purpose)
+        .eq('otp_code', cleanCode)
+        .eq('used', false)
+        .order('created_at', { ascending: false })
+        .limit(1);
+
+      if (!error && data && data.length > 0) {
+        const record = data[0];
+        if (new Date(record.expires_at) > now) {
+          await supabase.from('otp_codes').update({ used: true }).eq('id', record.id);
+          return { valid: true, record };
+        } else {
+          return { valid: false, message: 'Verification code has expired. Please request a new one.' };
+        }
+      }
+    } catch (err) {
+      console.warn('Supabase verifyAndConsumeOtp failed:', err.message);
+    }
+  }
+
+  const record = localStore.otpCodes.find(o =>
+    o.email === cleanEmail &&
+    o.purpose === purpose &&
+    o.otp_code === cleanCode &&
+    !o.used
+  );
+
+  if (!record) {
+    return { valid: false, message: 'Invalid verification code. Please check and try again.' };
+  }
+
+  if (new Date(record.expires_at) <= now) {
+    record.used = true;
+    return { valid: false, message: 'Verification code has expired. Please request a new one.' };
+  }
+
+  record.used = true;
+  return { valid: true, record };
+}
+
+// ================= MULTI-TENANT HISTORY OPERATIONS =================
+
+export async function getHistory(userId, profileId, searchQuery = '', limit = 100) {
+  const uStore = getUserStore(userId);
   const targetProfileId = normalizeProfileId(profileId);
+
   if (isSupabaseConfigured) {
     try {
       let query = supabase
@@ -58,14 +366,12 @@ export async function getHistory(profileId, searchQuery = '', limit = 100) {
 
       const { data, error } = await query;
       if (!error && data) return data;
-      console.warn('Supabase history fetch error:', error?.message);
     } catch (err) {
-      console.warn('Supabase query failed:', err.message);
+      console.warn('Supabase history fetch failed:', err.message);
     }
   }
 
-  // Fallback to local
-  let results = [...localStore.history];
+  let results = [...uStore.history];
   if (targetProfileId) {
     results = results.filter(h => h.profile_id === targetProfileId);
   }
@@ -76,11 +382,12 @@ export async function getHistory(profileId, searchQuery = '', limit = 100) {
   return results.slice(0, limit);
 }
 
-export async function addHistory(item) {
-  const profile_id = normalizeProfileId(item.profile_id || localStore.activeProfileId);
+export async function addHistory(userId, item) {
+  const uStore = getUserStore(userId);
+  const profile_id = normalizeProfileId(item.profile_id) || normalizeProfileId(uStore.activeProfileId) || DEFAULT_PROFILE_ID;
 
   // Dedup: skip if same URL visited within 30 seconds for same profile
-  const recentEntry = localStore.history.find(h => 
+  const recentEntry = uStore.history.find(h => 
     h.profile_id === profile_id && 
     h.url === item.url && 
     (Date.now() - new Date(h.visited_at).getTime()) < 30000
@@ -98,17 +405,19 @@ export async function addHistory(item) {
       }]).select();
 
       if (!error && data && data[0]) {
-        localStore.history.unshift(data[0]);
+        uStore.history.unshift(data[0]);
         return data[0];
       }
-      console.warn('Supabase history insert error:', error?.message);
+      if (error) {
+        console.warn('Supabase history insert error:', error.message);
+      }
     } catch (err) {
       console.warn('Supabase history insert failed:', err.message);
     }
   }
 
   const newEntry = {
-    id: 'h-' + Date.now(),
+    id: crypto.randomUUID(),
     profile_id,
     url: item.url,
     title: item.title || item.url,
@@ -117,12 +426,13 @@ export async function addHistory(item) {
     visited_at: new Date().toISOString()
   };
 
-  localStore.history.unshift(newEntry);
+  uStore.history.unshift(newEntry);
   return newEntry;
 }
 
-export async function deleteHistoryItem(id) {
-  localStore.history = localStore.history.filter(h => h.id !== id);
+export async function deleteHistoryItem(userId, id) {
+  const uStore = getUserStore(userId);
+  uStore.history = uStore.history.filter(h => h.id !== id);
   if (isSupabaseConfigured) {
     try {
       await supabase.from('browser_history').delete().eq('id', id);
@@ -133,12 +443,13 @@ export async function deleteHistoryItem(id) {
   return true;
 }
 
-export async function clearAllHistory(profileId) {
+export async function clearAllHistory(userId, profileId) {
+  const uStore = getUserStore(userId);
   const targetProfileId = normalizeProfileId(profileId);
   if (targetProfileId) {
-    localStore.history = localStore.history.filter(h => h.profile_id !== targetProfileId);
+    uStore.history = uStore.history.filter(h => h.profile_id !== targetProfileId);
   } else {
-    localStore.history = [];
+    uStore.history = [];
   }
 
   if (isSupabaseConfigured) {
@@ -155,8 +466,10 @@ export async function clearAllHistory(profileId) {
   return true;
 }
 
-// ================= BOOKMARKS OPERATIONS =================
-export async function getBookmarks(profileId) {
+// ================= MULTI-TENANT BOOKMARKS OPERATIONS =================
+
+export async function getBookmarks(userId, profileId) {
+  const uStore = getUserStore(userId);
   const targetProfileId = normalizeProfileId(profileId);
   if (isSupabaseConfigured) {
     try {
@@ -164,17 +477,17 @@ export async function getBookmarks(profileId) {
       if (targetProfileId) query = query.eq('profile_id', targetProfileId);
       const { data, error } = await query;
       if (!error && data) return data;
-      console.warn('Supabase bookmarks fetch warning:', error?.message);
     } catch (err) {
       console.warn('Supabase bookmarks fetch failed:', err.message);
     }
   }
 
-  return localStore.bookmarks.filter(b => !targetProfileId || b.profile_id === targetProfileId);
+  return uStore.bookmarks.filter(b => !targetProfileId || b.profile_id === targetProfileId);
 }
 
-export async function addBookmark(item) {
-  const profile_id = normalizeProfileId(item.profile_id || localStore.activeProfileId);
+export async function addBookmark(userId, item) {
+  const uStore = getUserStore(userId);
+  const profile_id = normalizeProfileId(item.profile_id) || normalizeProfileId(uStore.activeProfileId) || DEFAULT_PROFILE_ID;
 
   if (isSupabaseConfigured) {
     try {
@@ -187,17 +500,19 @@ export async function addBookmark(item) {
       }]).select();
 
       if (!error && data && data[0]) {
-        localStore.bookmarks.push(data[0]);
+        uStore.bookmarks.push(data[0]);
         return data[0];
       }
-      console.warn('Supabase bookmark insert error:', error?.message);
+      if (error) {
+        console.warn('Supabase bookmark insert error:', error.message);
+      }
     } catch (err) {
       console.warn('Supabase bookmark insert failed:', err.message);
     }
   }
 
   const newBookmark = {
-    id: 'b-' + Date.now(),
+    id: crypto.randomUUID(),
     profile_id,
     title: item.title || item.url,
     url: item.url,
@@ -206,12 +521,13 @@ export async function addBookmark(item) {
     created_at: new Date().toISOString()
   };
 
-  localStore.bookmarks.push(newBookmark);
+  uStore.bookmarks.push(newBookmark);
   return newBookmark;
 }
 
-export async function deleteBookmark(id) {
-  localStore.bookmarks = localStore.bookmarks.filter(b => b.id !== id);
+export async function deleteBookmark(userId, id) {
+  const uStore = getUserStore(userId);
+  uStore.bookmarks = uStore.bookmarks.filter(b => b.id !== id);
   if (isSupabaseConfigured) {
     try {
       await supabase.from('bookmarks').delete().eq('id', id);
@@ -222,10 +538,11 @@ export async function deleteBookmark(id) {
   return true;
 }
 
-export async function updateBookmark(id, updates) {
-  const index = localStore.bookmarks.findIndex(b => b.id === id);
+export async function updateBookmark(userId, id, updates) {
+  const uStore = getUserStore(userId);
+  const index = uStore.bookmarks.findIndex(b => b.id === id);
   if (index !== -1) {
-    localStore.bookmarks[index] = { ...localStore.bookmarks[index], ...updates };
+    uStore.bookmarks[index] = { ...uStore.bookmarks[index], ...updates };
   }
   if (isSupabaseConfigured) {
     try {
@@ -235,12 +552,15 @@ export async function updateBookmark(id, updates) {
       console.warn('Supabase bookmark update failed:', err.message);
     }
   }
-  return localStore.bookmarks[index] || null;
+  return uStore.bookmarks[index] || null;
 }
 
-// ================= SETTINGS OPERATIONS =================
-export async function getSettings(profileId = DEFAULT_PROFILE_ID) {
-  const targetProfileId = normalizeProfileId(profileId);
+// ================= MULTI-TENANT SETTINGS OPERATIONS =================
+
+export async function getSettings(userId, profileId) {
+  const uStore = getUserStore(userId);
+  const targetProfileId = normalizeProfileId(profileId) || uStore.activeProfileId || DEFAULT_PROFILE_ID;
+
   if (isSupabaseConfigured) {
     try {
       const { data, error } = await supabase
@@ -255,8 +575,9 @@ export async function getSettings(profileId = DEFAULT_PROFILE_ID) {
     }
   }
 
-  return localStore.settings[targetProfileId] || {
+  return uStore.settings[targetProfileId] || {
     profile_id: targetProfileId,
+    user_id: normalizeUserId(userId),
     search_engine: 'google',
     home_page_url: 'about:blank',
     startup_behavior: 'newtab',
@@ -269,11 +590,12 @@ export async function getSettings(profileId = DEFAULT_PROFILE_ID) {
   };
 }
 
-export async function updateSettings(profileId, newSettings) {
-  const targetProfileId = normalizeProfileId(profileId);
-  const current = await getSettings(targetProfileId);
+export async function updateSettings(userId, profileId, newSettings) {
+  const uStore = getUserStore(userId);
+  const targetProfileId = normalizeProfileId(profileId) || uStore.activeProfileId || DEFAULT_PROFILE_ID;
+  const current = await getSettings(userId, targetProfileId);
   const updated = { ...current, ...newSettings, profile_id: targetProfileId, updated_at: new Date().toISOString() };
-  localStore.settings[targetProfileId] = updated;
+  uStore.settings[targetProfileId] = updated;
 
   if (isSupabaseConfigured) {
     try {
@@ -283,7 +605,6 @@ export async function updateSettings(profileId, newSettings) {
         .select();
 
       if (!error && data && data[0]) return data[0];
-      if (error) console.warn('Supabase settings update error:', error.message);
     } catch (err) {
       console.warn('Supabase settings update failed:', err.message);
     }
@@ -292,27 +613,74 @@ export async function updateSettings(profileId, newSettings) {
   return updated;
 }
 
-// ================= PROFILES OPERATIONS =================
-export async function getProfiles() {
+// ================= MULTI-TENANT PROFILES OPERATIONS =================
+
+export async function getProfiles(userId) {
+  const uStore = getUserStore(userId);
+  const targetUserId = normalizeUserId(userId);
+
   if (isSupabaseConfigured) {
     try {
-      const { data, error } = await supabase.from('profiles').select('*').order('created_at', { ascending: true });
-      if (!error && data && data.length > 0) return data;
-      if (error) console.warn('Supabase profiles fetch error:', error.message);
+      let query = supabase.from('profiles').select('*').order('created_at', { ascending: true });
+      if (targetUserId === DEFAULT_USER_ID) {
+        query = query.or(`user_id.is.null,user_id.eq.${DEFAULT_USER_ID}`);
+      } else {
+        query = query.eq('user_id', targetUserId);
+      }
+
+      const { data, error } = await query;
+      if (!error && data && data.length > 0) {
+        uStore.profiles = data;
+        const active = data.find(p => p.is_active) || data[0];
+        if (active) uStore.activeProfileId = active.id;
+        return data;
+      }
+
+      // If no profile exists for this user yet in Supabase, create their primary profile
+      const profId = targetUserId === DEFAULT_USER_ID ? DEFAULT_PROFILE_ID : crypto.randomUUID();
+      const { data: newProf } = await supabase.from('profiles').insert([{
+        id: profId,
+        user_id: targetUserId === DEFAULT_USER_ID ? null : targetUserId,
+        name: 'Primary Profile',
+        avatar_url: '#6366f1',
+        is_active: true
+      }]).select();
+
+      if (newProf && newProf[0]) {
+        await supabase.from('browser_settings').upsert([{
+          profile_id: newProf[0].id,
+          search_engine: 'google',
+          theme: 'dark'
+        }], { onConflict: 'profile_id' });
+
+        uStore.profiles = newProf;
+        uStore.activeProfileId = newProf[0].id;
+        return newProf;
+      }
     } catch (err) {
       console.warn('Supabase profiles fetch failed:', err.message);
     }
   }
 
-  return localStore.profiles;
+  return uStore.profiles;
 }
 
-export async function createProfile(name, avatar_url = '') {
+export async function createProfile(userId, name, avatar_url = '') {
+  const uStore = getUserStore(userId);
+  const targetUserId = normalizeUserId(userId);
+  const newId = crypto.randomUUID();
+
   if (isSupabaseConfigured) {
     try {
       const { data: profData, error: profErr } = await supabase
         .from('profiles')
-        .insert([{ name, avatar_url, is_active: false }])
+        .insert([{
+          id: newId,
+          user_id: targetUserId === DEFAULT_USER_ID ? null : targetUserId,
+          name,
+          avatar_url: avatar_url || '#6366f1',
+          is_active: false
+        }])
         .select();
 
       if (!profErr && profData && profData[0]) {
@@ -322,35 +690,42 @@ export async function createProfile(name, avatar_url = '') {
           search_engine: 'google',
           theme: 'dark'
         }]);
-        localStore.profiles.push(createdProfile);
+        uStore.profiles.push(createdProfile);
         return createdProfile;
       }
-      if (profErr) console.warn('Supabase profile create error:', profErr.message);
     } catch (err) {
       console.warn('Supabase profile create failed:', err.message);
     }
   }
 
-  const id = 'profile-' + Date.now();
-  const fallback = { id, name, avatar_url, is_active: false, created_at: new Date().toISOString() };
-  localStore.profiles.push(fallback);
+  const fallback = {
+    id: newId,
+    user_id: targetUserId,
+    name,
+    avatar_url: avatar_url || '#6366f1',
+    is_active: false,
+    created_at: new Date().toISOString()
+  };
+  uStore.profiles.push(fallback);
   return fallback;
 }
 
-export async function switchProfile(id) {
+export async function switchProfile(userId, id) {
+  const uStore = getUserStore(userId);
   const targetId = normalizeProfileId(id);
-  localStore.activeProfileId = targetId;
-  localStore.profiles.forEach(p => {
+  uStore.activeProfileId = targetId;
+  uStore.profiles.forEach(p => {
     p.is_active = p.id === targetId;
   });
   return targetId;
 }
 
-export async function updateProfile(id, updates) {
+export async function updateProfile(userId, id, updates) {
+  const uStore = getUserStore(userId);
   const targetId = normalizeProfileId(id);
-  const index = localStore.profiles.findIndex(p => p.id === targetId);
+  const index = uStore.profiles.findIndex(p => p.id === targetId);
   if (index !== -1) {
-    localStore.profiles[index] = { ...localStore.profiles[index], ...updates, updated_at: new Date().toISOString() };
+    uStore.profiles[index] = { ...uStore.profiles[index], ...updates, updated_at: new Date().toISOString() };
   }
   if (isSupabaseConfigured) {
     try {
@@ -360,26 +735,26 @@ export async function updateProfile(id, updates) {
       console.warn('Supabase profile update failed:', err.message);
     }
   }
-  return localStore.profiles[index] || null;
+  return uStore.profiles[index] || null;
 }
 
-export async function deleteProfile(id) {
+export async function deleteProfile(userId, id) {
+  const uStore = getUserStore(userId);
   const targetId = normalizeProfileId(id);
-  // Prevent deleting when only 1 profile remains
-  if (localStore.profiles.length <= 1) {
+
+  if (uStore.profiles.length <= 1) {
     throw new Error('Cannot delete the last remaining profile');
   }
 
-  localStore.profiles = localStore.profiles.filter(p => p.id !== targetId);
-  localStore.history = localStore.history.filter(h => h.profile_id !== targetId);
-  localStore.bookmarks = localStore.bookmarks.filter(b => b.profile_id !== targetId);
-  localStore.shortcuts = localStore.shortcuts.filter(s => s.profile_id !== targetId);
-  delete localStore.settings[targetId];
+  uStore.profiles = uStore.profiles.filter(p => p.id !== targetId);
+  uStore.history = uStore.history.filter(h => h.profile_id !== targetId);
+  uStore.bookmarks = uStore.bookmarks.filter(b => b.profile_id !== targetId);
+  uStore.shortcuts = uStore.shortcuts.filter(s => s.profile_id !== targetId);
+  delete uStore.settings[targetId];
 
-  // If deleted profile was active, switch to first available profile
-  if (localStore.activeProfileId === targetId) {
-    localStore.activeProfileId = localStore.profiles[0].id;
-    localStore.profiles[0].is_active = true;
+  if (uStore.activeProfileId === targetId) {
+    uStore.activeProfileId = uStore.profiles[0].id;
+    uStore.profiles[0].is_active = true;
   }
 
   if (isSupabaseConfigured) {
@@ -390,44 +765,49 @@ export async function deleteProfile(id) {
     }
   }
 
-  return { success: true, activeProfileId: localStore.activeProfileId };
+  return { success: true, message: 'Profile deleted successfully', newActiveProfileId: uStore.activeProfileId };
 }
 
-// ================= SHORTCUTS OPERATIONS =================
-export async function getShortcuts(profileId) {
+// ================= MULTI-TENANT SHORTCUTS OPERATIONS =================
+
+export async function getShortcuts(userId, profileId) {
+  const uStore = getUserStore(userId);
   const targetProfileId = normalizeProfileId(profileId);
+
   if (isSupabaseConfigured) {
     try {
       let query = supabase.from('shortcuts').select('*').order('created_at', { ascending: true });
       if (targetProfileId) query = query.eq('profile_id', targetProfileId);
       const { data, error } = await query;
-      if (!error && data && data.length > 0) return data;
+      if (!error && data) return data;
     } catch (err) {
       console.warn('Supabase shortcuts fetch failed:', err.message);
     }
   }
 
-  return localStore.shortcuts.filter(s => !targetProfileId || s.profile_id === targetProfileId);
+  return uStore.shortcuts.filter(s => !targetProfileId || s.profile_id === targetProfileId);
 }
 
-export async function addShortcut(item) {
-  const profile_id = normalizeProfileId(item.profile_id || localStore.activeProfileId);
-  const color = item.color || '#6366f1';
-  const icon_letter = item.icon_letter || (item.title ? item.title.slice(0, 2).toUpperCase() : 'W');
+export async function addShortcut(userId, item) {
+  const uStore = getUserStore(userId);
+  const profile_id = normalizeProfileId(item.profile_id) || normalizeProfileId(uStore.activeProfileId) || DEFAULT_PROFILE_ID;
 
   if (isSupabaseConfigured) {
     try {
       const { data, error } = await supabase.from('shortcuts').insert([{
         profile_id,
-        title: item.title || item.url,
+        title: item.title,
         url: item.url,
-        color,
-        icon_letter
+        color: item.color || '#6366f1',
+        icon_letter: item.icon_letter || item.title?.charAt(0)?.toUpperCase() || 'W'
       }]).select();
 
       if (!error && data && data[0]) {
-        localStore.shortcuts.push(data[0]);
+        uStore.shortcuts.push(data[0]);
         return data[0];
+      }
+      if (error) {
+        console.warn('Supabase shortcut insert error:', error.message);
       }
     } catch (err) {
       console.warn('Supabase shortcut insert failed:', err.message);
@@ -435,25 +815,25 @@ export async function addShortcut(item) {
   }
 
   const newShortcut = {
-    id: 's-' + Date.now(),
+    id: crypto.randomUUID(),
     profile_id,
-    title: item.title || item.url,
+    title: item.title,
     url: item.url,
-    color,
-    icon_letter,
+    color: item.color || '#6366f1',
+    icon_letter: item.icon_letter || item.title?.charAt(0)?.toUpperCase() || 'W',
     created_at: new Date().toISOString()
   };
 
-  localStore.shortcuts.push(newShortcut);
+  uStore.shortcuts.push(newShortcut);
   return newShortcut;
 }
 
-export async function updateShortcut(id, updates) {
-  const index = localStore.shortcuts.findIndex(s => s.id === id);
+export async function updateShortcut(userId, id, updates) {
+  const uStore = getUserStore(userId);
+  const index = uStore.shortcuts.findIndex(s => s.id === id);
   if (index !== -1) {
-    localStore.shortcuts[index] = { ...localStore.shortcuts[index], ...updates };
+    uStore.shortcuts[index] = { ...uStore.shortcuts[index], ...updates };
   }
-
   if (isSupabaseConfigured) {
     try {
       const { data, error } = await supabase.from('shortcuts').update(updates).eq('id', id).select();
@@ -462,12 +842,13 @@ export async function updateShortcut(id, updates) {
       console.warn('Supabase shortcut update failed:', err.message);
     }
   }
-
-  return localStore.shortcuts[index] || null;
+  return uStore.shortcuts[index] || null;
 }
 
-export async function deleteShortcut(id) {
-  localStore.shortcuts = localStore.shortcuts.filter(s => s.id !== id);
+export async function deleteShortcut(userId, id) {
+  const uStore = getUserStore(userId);
+  uStore.shortcuts = uStore.shortcuts.filter(s => s.id !== id);
+
   if (isSupabaseConfigured) {
     try {
       await supabase.from('shortcuts').delete().eq('id', id);
@@ -475,6 +856,6 @@ export async function deleteShortcut(id) {
       console.warn('Supabase shortcut delete failed:', err.message);
     }
   }
+
   return true;
 }
-

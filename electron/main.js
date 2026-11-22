@@ -81,6 +81,14 @@ function registerDownloadHandler(sess) {
   });
 }
 
+// Clean standard Chrome User-Agent across all webContents without 'Electron' token
+// so Google, Microsoft, and other identity providers treat AI-Browser identically to Google Chrome / Brave
+const defaultUa = app.userAgentFallback || '';
+app.userAgentFallback = defaultUa
+  .replace(/\s*Electron\/[^\s]+/g, '')
+  .replace(/\s*AI-Browser\/[^\s]+/g, '')
+  || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
 function setupWebviewSecurity(win) {
   win.webContents.on('will-attach-webview', (event, webPreferences, params) => {
     delete webPreferences.preload;
@@ -88,11 +96,13 @@ function setupWebviewSecurity(win) {
     webPreferences.contextIsolation = true;
     webPreferences.allowRunningInsecureContent = false;
     webPreferences.webSecurity = true;
+    params.useragent = app.userAgentFallback;
   });
 }
 
 function configureSession(sess) {
   if (!sess) return;
+  sess.setUserAgent(app.userAgentFallback);
   registerDownloadHandler(sess);
 
   // Modern permission handling: WebAuthn, clipboard, notifications, media, geolocation
@@ -131,19 +141,19 @@ app.on('browser-window-created', (event, window) => {
   window.removeMenu();
 });
 
-// Route all window open requests (OAuth flows, sign-in dialogs, target="_blank" links) directly into browser tabs
+// Route ALL window open requests (OAuth flows, sign-in dialogs, target="_blank" links) directly into browser tabs
 app.on('web-contents-created', (event, contents) => {
-  if (contents.getType() === 'webview') {
-    contents.setWindowOpenHandler(({ url }) => {
-      if (url && !url.startsWith('about:blank')) {
-        const host = contents.hostWebContents;
-        if (host && !host.isDestroyed()) {
-          host.send('open-tab-from-main', { url });
-        }
+  contents.setWindowOpenHandler(({ url }) => {
+    if (url && !url.startsWith('about:blank')) {
+      const host = contents.hostWebContents
+        || (BrowserWindow.fromWebContents(contents)?.webContents)
+        || (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null);
+      if (host && !host.isDestroyed()) {
+        host.send('open-tab-from-main', { url });
       }
-      return { action: 'deny' };
-    });
-  }
+    }
+    return { action: 'deny' };
+  });
 });
 
 const isDev = process.argv.includes('--dev') || process.env.NODE_ENV === 'development';

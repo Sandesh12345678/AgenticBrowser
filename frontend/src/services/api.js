@@ -1,11 +1,25 @@
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
 class ApiService {
+  setToken(token) {
+    if (token) {
+      localStorage.setItem('ai_browser_token', token);
+    } else {
+      localStorage.removeItem('ai_browser_token');
+    }
+  }
+
+  getToken() {
+    return localStorage.getItem('ai_browser_token');
+  }
+
   async request(endpoint, options = {}) {
     const url = `${API_BASE_URL}${endpoint}`;
+    const token = this.getToken();
     
     const headers = {
       'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...options.headers,
     };
 
@@ -20,6 +34,69 @@ class ApiService {
       console.warn(`[API] Failed request to ${endpoint}:`, err.message);
       throw err;
     }
+  }
+
+  // ================= AUTHENTICATION APIs =================
+  async sendOtp(email, purpose = 'login') {
+    return this.request('/auth/send-otp', {
+      method: 'POST',
+      body: JSON.stringify({ email, purpose })
+    });
+  }
+
+  async verifyOtp(email, otp_code, purpose = 'login', password = '') {
+    const data = await this.request('/auth/verify-otp', {
+      method: 'POST',
+      body: JSON.stringify({ email, otp_code, purpose, password })
+    });
+    if (data.token) {
+      this.setToken(data.token);
+    }
+    return data;
+  }
+
+  async login(email, password) {
+    const data = await this.request('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password })
+    });
+    if (data.token) {
+      this.setToken(data.token);
+    }
+    return data;
+  }
+
+  async signup(email, password, name = '') {
+    const data = await this.request('/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, name })
+    });
+    if (data.token) {
+      this.setToken(data.token);
+    }
+    return data;
+  }
+
+  async forgotPasswordRequest(email) {
+    return this.request('/auth/forgot-password/request', {
+      method: 'POST',
+      body: JSON.stringify({ email })
+    });
+  }
+
+  async forgotPasswordReset(email, otp_code, new_password) {
+    return this.request('/auth/forgot-password/reset', {
+      method: 'POST',
+      body: JSON.stringify({ email, otp_code, new_password })
+    });
+  }
+
+  async getCurrentUser() {
+    return this.request('/auth/me');
+  }
+
+  logout() {
+    this.setToken(null);
   }
 
   // History

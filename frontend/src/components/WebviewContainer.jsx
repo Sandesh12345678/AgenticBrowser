@@ -368,8 +368,10 @@ function WebviewItem({
     };
 
     const handleNewWindow = (e) => {
-      // New window/tab routing is handled centrally by setWindowOpenHandler in main process
       if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (e.url && !e.url.startsWith('about:blank')) {
+        addTab({ url: e.url, isIncognito: tab.isIncognito });
+      }
     };
 
     const handleDidFailLoad = (e) => {
@@ -444,7 +446,6 @@ function WebviewItem({
           border: 'none',
           display: tab.loadError ? 'none' : 'flex'
         }}
-        allowpopups="true"
       />
     </div>
   );

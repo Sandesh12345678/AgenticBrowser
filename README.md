@@ -64,6 +64,14 @@ It provides a Chrome-grade browsing experience with tab management, incognito mo
    - Visual status badges for the ReAct loop: **Observe → Reason → Act → Verify**.
    - Interactive prompt input and real-time action logs stream.
 
+8. **Multi-Tenant User Account & Email OTP Authentication**:
+   - Isolated multi-tenant account architecture ensuring complete privacy between shared/hosted browser users.
+   - Minimal registration details (Email & Password only).
+   - Two-step Email OTP verification for sign-up and passwordless login.
+   - Forgot password recovery via one-time 6-digit email verification.
+   - Automated login security alert emails dispatched on every successful sign-in.
+   - Form inputs with active profile color-matching and high-polish loading animations.
+
 ---
 
 ## 📂 Project Structure

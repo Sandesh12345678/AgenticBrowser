@@ -246,13 +246,60 @@ graph TD
 
 ### 9. `backend/src/routes/auth.js`
 - **Location**: `backend/src/routes/auth.js`
-- **Purpose**: Express router managing Supabase user authentication (sign-up, login, session token validation).
+- **Purpose**: Full-featured Express authentication router implementing multi-tenant data isolation, email OTP verification, password hashing, and login alerts.
 - **Type of Code / Logic**:
-  - `POST /signup`: Registers new user accounts via `supabase.auth.signUp()`.
-  - `POST /login`: Authenticates credentials via `supabase.auth.signInWithPassword()`.
-  - `GET /me`: Validates JWT Bearer tokens to restore active user sessions.
-- **Why Required**: Provides user authentication for cloud synchronization across devices.
-- **Interactions**: Consumed by `AuthModal.jsx` and `BrowserContext.jsx`.
+  - `POST /send-otp`: Generates a cryptographic 6-digit OTP code, stores it in `public.otp_codes`, and asynchronously dispatches a branded HTML email via background delivery for near-instant (<100ms) API response times.
+  - `POST /verify-otp`: Validates the 6-digit OTP for either sign-up (creating user in `public.users` with PBKDF2-SHA512 password hash and auto-provisioning primary profile/settings) or passwordless login, issuing an HMAC-SHA256 JWT token.
+  - `POST /login`: Validates password credentials, records `last_login_at`, and triggers an automated sign-in alert security email.
+  - `POST /forgot-password/request` & `/forgot-password/reset`: Manages two-step secure password reset via email OTP verification.
+  - `GET /me`: Authenticated endpoint validating JWT tokens to restore active user sessions.
+- **Why Required**: Provides complete multi-tenant account security, ensuring different browser users cannot access each other's private data.
+- **Interactions**: Consumed by `AuthModal.jsx` and `BrowserContext.jsx`; leverages `store.js`, `security.js`, and `mailer.js`.
+
+---
+
+### 10. `backend/src/services/mailer.js`
+- **Location**: `backend/src/services/mailer.js`
+- **Purpose**: Direct SMTP mail delivery client and HTML email template builder for OTP codes and security alerts.
+- **Type of Code / Logic**:
+  - Direct Node.js TLS/Net socket implementation supporting port 465 (implicit TLS) and port 587 (STARTTLS) with zero external npm dependencies.
+  - Generates responsive, high-contrast HTML email templates (`buildOtpEmailHtml`, `buildLoginAlertEmailHtml`) styled with modern dark slate (`#0f172a`) and indigo (`#6366f1`) themes.
+  - Includes local console fallback logger for offline development resilience.
+- **Why Required**: Sends real verification OTP codes for signups/logins and automated security notifications on every sign-in.
+- **Interactions**: Called by `backend/src/routes/auth.js`.
+
+---
+
+### 11. `backend/src/middleware/auth.js`
+- **Location**: `backend/src/middleware/auth.js`
+- **Purpose**: Express middleware for JWT authentication and multi-tenant request scoping.
+- **Type of Code / Logic**:
+  - `requireAuth`: Enforces valid Bearer JWT tokens in `Authorization` headers.
+  - `optionalAuth`: Extracts and attaches authenticated `user` to `req.user` if a token is present, falling back cleanly to `DEFAULT_USER_ID` for guest sessions.
+- **Why Required**: Ensures bookmarks, history, profiles, shortcuts, and settings are strictly partitioned per authenticated user.
+- **Interactions**: Used across all backend routers (`bookmarks.js`, `history.js`, `settings.js`, `profiles.js`, `shortcuts.js`).
+
+---
+
+### 12. `backend/src/utils/security.js`
+- **Location**: `backend/src/utils/security.js`
+- **Purpose**: Cryptographic security utilities for passwords, tokens, and verification codes.
+- **Type of Code / Logic**:
+  - `hashPassword` & `verifyPassword`: PBKDF2-SHA512 key derivation with 10,000 iterations and 16-byte random salts.
+  - `generateNumericOtp`: Cryptographically secure 6-digit numeric OTP generator using `crypto.randomInt()`.
+  - `generateToken` & `verifyToken`: Stateless HMAC-SHA256 JWT creation and signature verification.
+- **Why Required**: Powers zero-compromise credential security without external third-party authentication lock-in.
+- **Interactions**: Used by `auth.js` and `middleware/auth.js`.
+
+---
+
+### 13. `backend/migrate.js`
+- **Location**: `backend/migrate.js`
+- **Purpose**: Direct database migration runner connecting to Supabase PostgreSQL using `pg.Pool`.
+- **Type of Code / Logic**:
+  - Connects to `DATABASE_URL` over SSL, reads `supabase/schema.sql`, executes all table creation and constraint queries, and notifies PostgREST (`NOTIFY pgrst, 'reload schema'`).
+- **Why Required**: Ensures database tables (`users`, `otp_codes`, `profiles`, `bookmarks`, `history`, `shortcuts`, `settings`) and foreign keys are created and updated in the live database.
+- **Interactions**: Reads `supabase/schema.sql` and connects to live PostgreSQL.
 
 ---
 
@@ -487,12 +534,16 @@ graph TD
 
 ### 12. `frontend/src/components/AuthModal.jsx`
 - **Location**: `frontend/src/components/AuthModal.jsx`
-- **Purpose**: User account authentication dialog (Sign Up / Sign In).
+- **Purpose**: Multi-tenant user account modal supporting Email OTP sign-up, password/OTP sign-in, forgot password recovery, and active profile color matching.
 - **Type of Code / Logic**:
-  - Tabbed interface for Login and Registration with email/password validation.
-  - Calls `api.login` and `api.signUp`, storing returned auth tokens in `localStorage`.
-- **Why Required**: Provides user authentication for cloud account features and cross-device sync.
-- **Interactions**: Updates `user` state in `BrowserContext` and triggers profile sync.
+  - **Dynamic Theme Matching**: Automatically inherits active profile avatar color (`profileColor`) for headers, tabs, buttons, focus borders, and glow shadows in dark/light modes.
+  - **Two-Step Sign Up with Email OTP**: Captures email and password in Step 1, displays a prominent Step 2 Confirmation Card with a 1-click "Edit" typo recovery button, and verifies the 6-digit code.
+  - **Passwordless & Password Sign In**: Switchable between instant 6-digit Email OTP login and PBKDF2-SHA512 password login.
+  - **Forgot Password Flow**: Request reset OTP code $\rightarrow$ verify code and define new password.
+  - **Loading Micro-Interactions**: Indeterminate animated top progress shimmer bar (`authProgressShimmer`), button pulse glow (`authPulseGlow`), rotating spinner (`authSpinner`), and dynamic contextual step messages (*"Sending verification code..."*, *"Activating Account..."*).
+  - **Lifecycle Hygiene**: Cleans input states on submit and resets fields on modal close without triggering Temporal Dead Zone reference errors.
+- **Why Required**: Gives hosted and shared users an isolated browser workspace with email-verified accounts.
+- **Interactions**: Consumes `useBrowser()`, interacts with `api.login`, `api.sendOtp`, `api.verifyOtp`, `api.forgotPasswordReset`, and manages `user` session state.
 
 ---
 

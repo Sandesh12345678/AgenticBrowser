@@ -335,23 +335,31 @@ function WebviewItem({
     };
 
     const handleDidNavigate = (e) => {
-      if (e.url && !e.url.startsWith('about:')) {
+      // Ignore subframe / iframe navigations natively
+      if (e.isMainFrame === false) return;
+
+      const navUrl = (webview.getURL && typeof webview.getURL === 'function') ? webview.getURL() : e.url;
+      if (navUrl && !navUrl.startsWith('about:')) {
         updateTab(tab.id, {
-          url: e.url,
+          url: navUrl,
           loadError: null,
           canGoBack: webview.canGoBack ? webview.canGoBack() : false,
           canGoForward: webview.canGoForward ? webview.canGoForward() : false
         });
         if (!tab.isIncognito) {
-          logHistory(e.url, webview.getTitle ? webview.getTitle() : e.url, tab.favicon);
+          logHistory(navUrl, webview.getTitle ? webview.getTitle() : navUrl, tab.favicon);
         }
       }
     };
 
     const handleDidNavigateInPage = (e) => {
-      if (e.url && !e.url.startsWith('about:')) {
+      // Ignore subframe / iframe in-page navigations natively
+      if (e.isMainFrame === false) return;
+
+      const navUrl = (webview.getURL && typeof webview.getURL === 'function') ? webview.getURL() : e.url;
+      if (navUrl && !navUrl.startsWith('about:')) {
         updateTab(tab.id, {
-          url: e.url,
+          url: navUrl,
           loadError: null,
           canGoBack: webview.canGoBack ? webview.canGoBack() : false,
           canGoForward: webview.canGoForward ? webview.canGoForward() : false
@@ -360,14 +368,23 @@ function WebviewItem({
     };
 
     const handleNewWindow = (e) => {
-      if (e.url) {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (e.url && !e.url.startsWith('about:blank')) {
         addTab({ url: e.url, isIncognito: tab.isIncognito });
       }
     };
 
     const handleDidFailLoad = (e) => {
       // Ignore ERR_ABORTED (-3) which happens during standard redirects / page stops
-      if (e.errorCode && e.errorCode !== -3 && e.isMainFrame !== false) {
+      if (e.errorCode === -3) {
+        return;
+      }
+
+      console.error(
+        `Navigation error: code ${e.errorCode} (${e.errorDescription}) loading '${e.validatedURL || tab.url}'`
+      );
+
+      if (e.errorCode && e.isMainFrame !== false) {
         let hostname = '';
         try {
           hostname = new URL(e.validatedURL || tab.url).hostname;
@@ -410,9 +427,7 @@ function WebviewItem({
   // Determine partition: in-memory for incognito, persistent per profile
   const partition = tab.isIncognito
     ? 'in-memory-incognito'
-    : `persist:profile_${activeProfileId}`;
-
-  const chromeUserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    : `persist:profile_${activeProfileId || 'default'}`;
 
   return (
     <div style={{ width: '100%', height: '100%', position: 'relative' }}>
@@ -425,14 +440,12 @@ function WebviewItem({
         ref={elRef}
         src={tab.url}
         partition={partition}
-        useragent={chromeUserAgent}
         style={{
           width: '100%',
           height: '100%',
           border: 'none',
           display: tab.loadError ? 'none' : 'flex'
         }}
-        allowpopups="true"
       />
     </div>
   );

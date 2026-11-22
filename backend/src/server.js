@@ -5,12 +5,12 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
-import authRoutes from './routes/auth.js';
 import historyRoutes from './routes/history.js';
 import bookmarksRoutes from './routes/bookmarks.js';
 import settingsRoutes from './routes/settings.js';
 import profilesRoutes from './routes/profiles.js';
 import shortcutsRoutes from './routes/shortcuts.js';
+import authRoutes from './routes/auth.js';
 import { isSupabaseConfigured } from './config/supabase.js';
 
 const __filename = fileURLToPath(import.meta.url);

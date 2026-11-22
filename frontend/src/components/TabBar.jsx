@@ -1,6 +1,6 @@
 import React from 'react';
 import { useBrowser } from '../context/BrowserContext';
-import { Plus, X, Globe, Shield, Minus, Square, ExternalLink } from 'lucide-react';
+import { Plus, X, Globe, Shield, Minus, Square, ExternalLink, User } from 'lucide-react';
 
 export default function TabBar() {
   const {
@@ -13,7 +13,9 @@ export default function TabBar() {
     isIncognitoWindow,
     profiles,
     activeProfileId,
-    setIsProfileOpen
+    setIsProfileOpen,
+    user,
+    setIsAuthOpen
   } = useBrowser();
 
   const activeTab = tabs.find(t => t.id === activeTabId) || tabs[0];
@@ -253,6 +255,76 @@ export default function TabBar() {
               {activeProfile.name}
             </span>
           </button>
+        )}
+
+        {/* Browser User Account / Login Pill (Hidden for incognito window) */}
+        {!isIncognitoWindow && (
+          user ? (
+            <button
+              onClick={() => setIsAuthOpen(true)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '2px 8px',
+                height: '26px',
+                borderRadius: '13px',
+                background: 'linear-gradient(135deg, rgba(99, 102, 241, 0.2), rgba(139, 92, 246, 0.2))',
+                border: '1px solid rgba(99, 102, 241, 0.4)',
+                color: 'var(--text-primary)',
+                fontSize: '11px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                marginRight: '4px',
+                transition: 'all 0.15s ease'
+              }}
+              title={`Signed in as ${user.email}. Click to manage account.`}
+            >
+              <div
+                style={{
+                  width: '16px',
+                  height: '16px',
+                  borderRadius: '50%',
+                  background: '#6366f1',
+                  color: '#fff',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: '9px',
+                  fontWeight: 700
+                }}
+              >
+                {user.email?.charAt(0)?.toUpperCase() || 'U'}
+              </div>
+              <span style={{ maxWidth: '90px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {user.name || user.email?.split('@')[0]}
+              </span>
+            </button>
+          ) : (
+            <button
+              onClick={() => setIsAuthOpen(true)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '2px 10px',
+                height: '26px',
+                borderRadius: '13px',
+                background: 'rgba(99, 102, 241, 0.15)',
+                border: '1px solid rgba(99, 102, 241, 0.35)',
+                color: '#a5b4fc',
+                fontSize: '11px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                marginRight: '4px',
+                transition: 'all 0.15s ease'
+              }}
+              title="Sign in to sync your history, bookmarks, and settings"
+            >
+              <User size={12} color="#a5b4fc" />
+              <span>Sign In</span>
+            </button>
+          )
         )}
 
         <button

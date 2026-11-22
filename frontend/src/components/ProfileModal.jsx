@@ -1,14 +1,10 @@
 import React, { useState } from 'react';
 import { useBrowser } from '../context/BrowserContext';
-import { api } from '../services/api';
 import {
   X,
   User,
   Plus,
-  LogIn,
-  LogOut,
   Check,
-  Database,
   Pencil,
   Trash2,
   Shield,
@@ -38,9 +34,6 @@ export default function ProfileModal() {
     createNewProfile,
     updateProfile,
     deleteProfile,
-    user,
-    setUser,
-    setIsAuthOpen,
     isIncognitoWindow,
     activeTab
   } = useBrowser();
@@ -109,16 +102,6 @@ export default function ProfileModal() {
     }
   };
 
-  const handleSignOut = async () => {
-    try {
-      await api.signOut();
-    } catch (err) {
-      console.warn('Sign out error:', err);
-    }
-    localStorage.removeItem('nexus_auth_token');
-    setUser(null);
-  };
-
   return (
     <div
       style={{
@@ -177,68 +160,6 @@ export default function ProfileModal() {
               {errorMsg}
             </div>
           )}
-
-          {/* Supabase Account Status Card */}
-          <div
-            style={{
-              padding: '14px',
-              borderRadius: '12px',
-              background: 'var(--bg-card)',
-              border: '1px solid var(--border-subtle)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between'
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-              <div
-                style={{
-                  width: '38px',
-                  height: '38px',
-                  borderRadius: '50%',
-                  background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: '#fff',
-                  fontWeight: 600
-                }}
-              >
-                {user ? user.email?.charAt(0).toUpperCase() : <Database size={18} />}
-              </div>
-              <div>
-                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>
-                  {user ? user.email : 'Supabase Cloud Sync'}
-                </div>
-                <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-                  {user ? 'Profiles & Bookmarks Synced' : 'Sign in to sync profiles across devices'}
-                </div>
-              </div>
-            </div>
-
-            {user ? (
-              <button
-                onClick={handleSignOut}
-                className="btn-secondary"
-                style={{ padding: '5px 10px', fontSize: '11px' }}
-              >
-                <LogOut size={13} />
-                <span>Sign Out</span>
-              </button>
-            ) : (
-              <button
-                onClick={() => {
-                  setIsProfileOpen(false);
-                  setIsAuthOpen(true);
-                }}
-                className="btn-primary"
-                style={{ padding: '6px 12px', fontSize: '11px' }}
-              >
-                <LogIn size={13} />
-                <span>Sign In</span>
-              </button>
-            )}
-          </div>
 
           {/* Profiles List */}
           <div>

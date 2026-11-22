@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { api } from '../services/api';
 
 const BrowserContext = createContext(null);
@@ -64,8 +64,8 @@ export function BrowserProvider({ children }) {
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isBookmarksOpen, setIsBookmarksOpen] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
-  const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [isSidePanelOpen, setIsSidePanelOpen] = useState(false);
+  const [isAuthOpen, setIsAuthOpen] = useState(false);
 
   // Tabs state - In Incognito window, all tabs are incognito tabs
   const [tabs, setTabs] = useState([
@@ -166,97 +166,127 @@ export function BrowserProvider({ children }) {
     };
   }, []);
 
-  // Initial load from backend API
+  // Listen for new tab creation from main process (e.g. Gmail account switching, target=_blank links)
   useEffect(() => {
-    async function initData() {
-      // Private / Incognito window must NOT have any profile attached!
-      if (isIncognitoWindow) {
-        setActiveProfileId(null);
-        setProfiles([]);
-        setBookmarks([]);
-        setHistory([]);
-        setShortcuts([]);
+    if (!window.electronAPI?.onOpenTab) return;
+    let lastUrl = '';
+    let lastTime = 0;
+    const unsub = window.electronAPI.onOpenTab(({ url, isIncognito }) => {
+      if (url) {
+        const now = Date.now();
+        if (url === lastUrl && now - lastTime < 500) return;
+        lastUrl = url;
+        lastTime = now;
+        addTab({ url, isIncognito: isIncognitoWindow || !!isIncognito });
+      }
+    });
+    return () => unsub?.();
+  }, [isIncognitoWindow]);
+
+  // Reload user data function (profiles, bookmarks, history, settings) scoped to active user
+  const reloadUserData = useCallback(async () => {
+    if (isIncognitoWindow) return;
+    try {
+      const profRes = await api.getProfiles().catch(() => null);
+      let resolvedProfileId = profileIdFromUrl || '00000000-0000-0000-0000-000000000001';
+
+      if (profRes?.data && profRes.data.length > 0) {
+        setProfiles(profRes.data);
+        if (profileIdFromUrl) {
+          const match = profRes.data.find(p => p.id === profileIdFromUrl);
+          if (match) resolvedProfileId = match.id;
+        } else {
+          const activeProf = profRes.data.find(p => p.is_active) || profRes.data[0];
+          if (activeProf) resolvedProfileId = activeProf.id;
+        }
+      } else {
+        const fallbackProfile = {
+          id: resolvedProfileId,
+          name: profileNameFromUrl || 'Default',
+          is_active: true
+        };
+        setProfiles([fallbackProfile]);
+      }
+
+      setActiveProfileId(resolvedProfileId);
+
+      const [setRes, bkmRes, hisRes, scRes] = await Promise.allSettled([
+        api.getSettings(resolvedProfileId),
+        api.getBookmarks(resolvedProfileId),
+        api.getHistory(resolvedProfileId),
+        api.getShortcuts(resolvedProfileId)
+      ]);
+
+      if (setRes.status === 'fulfilled' && setRes.value?.data) {
         setSettings(prev => ({
           ...prev,
-          theme: 'incognito'
+          ...setRes.value.data,
+          theme: isIncognitoWindow ? 'incognito' : (setRes.value.data.theme || 'dark')
         }));
-        return;
       }
-
-      try {
-        // Step 1: Load profiles first
-        const profRes = await api.getProfiles().catch(() => null);
-        let resolvedProfileId = profileIdFromUrl || '00000000-0000-0000-0000-000000000001';
-
-        if (profRes?.data && profRes.data.length > 0) {
-          setProfiles(profRes.data);
-          if (profileIdFromUrl) {
-            const matchingProfile = profRes.data.find(p => p.id === profileIdFromUrl);
-            if (matchingProfile) {
-              resolvedProfileId = matchingProfile.id;
-            }
-          } else {
-            const activeProfile = profRes.data.find(p => p.is_active) || profRes.data[0];
-            if (activeProfile) {
-              resolvedProfileId = activeProfile.id;
-            }
-          }
-        } else {
-          const fallbackProfile = {
-            id: resolvedProfileId,
-            name: profileNameFromUrl || 'Default',
-            is_active: true
-          };
-          setProfiles([fallbackProfile]);
-        }
-
-        setActiveProfileId(resolvedProfileId);
-
-        // Step 2: Load profile-specific data
-        const [setRes, bkmRes, hisRes, scRes] = await Promise.allSettled([
-          api.getSettings(resolvedProfileId),
-          api.getBookmarks(resolvedProfileId),
-          api.getHistory(resolvedProfileId),
-          api.getShortcuts(resolvedProfileId)
-        ]);
-
-        if (setRes.status === 'fulfilled' && setRes.value?.data) {
-          setSettings(prev => ({
-            ...prev,
-            ...setRes.value.data,
-            theme: isIncognitoWindow ? 'incognito' : (setRes.value.data.theme || 'dark')
-          }));
-        }
-        if (bkmRes.status === 'fulfilled' && bkmRes.value?.data) {
-          setBookmarks(bkmRes.value.data);
-        }
-        if (hisRes.status === 'fulfilled' && hisRes.value?.data) {
-          setHistory(hisRes.value.data);
-        }
-        if (scRes.status === 'fulfilled' && scRes.value?.data) {
-          setShortcuts(scRes.value.data);
-        }
-
-        // Step 3: Restore auth session
-        const token = localStorage.getItem('nexus_auth_token');
-        if (token) {
-          try {
-            const userRes = await api.getCurrentUser();
-            if (userRes?.authenticated && userRes.user) {
-              setUser(userRes.user);
-            } else {
-              localStorage.removeItem('nexus_auth_token');
-            }
-          } catch {
-            localStorage.removeItem('nexus_auth_token');
-          }
-        }
-      } catch (err) {
-        console.warn('Initial data load error:', err);
+      if (bkmRes.status === 'fulfilled' && bkmRes.value?.data) {
+        setBookmarks(bkmRes.value.data);
+      } else {
+        setBookmarks([]);
       }
+      if (hisRes.status === 'fulfilled' && hisRes.value?.data) {
+        setHistory(hisRes.value.data);
+      } else {
+        setHistory([]);
+      }
+      if (scRes.status === 'fulfilled' && scRes.value?.data) {
+        setShortcuts(scRes.value.data);
+      } else {
+        setShortcuts([]);
+      }
+    } catch (err) {
+      console.warn('Data reload error:', err);
     }
-    initData();
-  }, [isIncognitoWindow]);
+  }, [isIncognitoWindow, profileIdFromUrl, profileNameFromUrl]);
+
+  // Check active user session on startup
+  useEffect(() => {
+    const token = api.getToken();
+    if (token) {
+      api.getCurrentUser()
+        .then(res => {
+          if (res?.success && res.user) {
+            setUser(res.user);
+          } else {
+            api.logout();
+            setUser(null);
+          }
+        })
+        .catch(() => {
+          api.logout();
+          setUser(null);
+        });
+    }
+  }, []);
+
+  // Initial load and reload on active user session change
+  useEffect(() => {
+    // Private / Incognito window must NOT have any profile attached!
+    if (isIncognitoWindow) {
+      setActiveProfileId(null);
+      setProfiles([]);
+      setBookmarks([]);
+      setHistory([]);
+      setShortcuts([]);
+      setSettings(prev => ({
+        ...prev,
+        theme: 'incognito'
+      }));
+      return;
+    }
+
+    reloadUserData();
+  }, [isIncognitoWindow, user, reloadUserData]);
+
+  const signOut = () => {
+    api.logout();
+    setUser(null);
+  };
 
   // Format search or URL
   const formatUrlOrQuery = (input, engine = settings.search_engine) => {
@@ -1071,7 +1101,7 @@ export function BrowserProvider({ children }) {
   // Clear cache via Electron API
   const clearBrowsingCache = async (options = { cache: true, cookies: true, storage: true }) => {
     if (window.electronAPI?.clearCache) {
-      return await window.electronAPI.clearCache(options);
+      return await window.electronAPI.clearCache({ ...options, profileId: activeProfileId });
     }
     return { success: true, message: 'Web storage cleared' };
   };
@@ -1198,9 +1228,6 @@ export function BrowserProvider({ children }) {
         updateProfile,
         deleteProfile,
 
-        user,
-        setUser,
-
         isSettingsOpen,
         setIsSettingsOpen,
         isHistoryOpen,
@@ -1209,8 +1236,6 @@ export function BrowserProvider({ children }) {
         setIsBookmarksOpen,
         isProfileOpen,
         setIsProfileOpen,
-        isAuthOpen,
-        setIsAuthOpen,
         isSidePanelOpen,
         setIsSidePanelOpen,
 
@@ -1225,6 +1250,15 @@ export function BrowserProvider({ children }) {
         showInFolder,
         clearDownloads,
         removeDownloadItem,
+
+        // Authentication & User Session
+        user,
+        setUser,
+        currentUser: user,
+        isAuthOpen,
+        setIsAuthOpen,
+        signOut,
+        reloadUserData,
 
         clearBrowsingCache
       }}

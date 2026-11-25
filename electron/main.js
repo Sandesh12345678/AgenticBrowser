@@ -462,13 +462,13 @@ ipcMain.handle('clear-cache', async (event, options = {}) => {
       ? session.fromPartition(`persist:profile_${options.profileId}`)
       : session.defaultSession;
 
-    const storagesToClear = [];
     if (options.cache !== false) {
       await targetSession.clearCache();
-      storagesToClear.push('caches', 'cachestorage');
     }
+
+    const storagesToClear = [];
     if (options.cookies) storagesToClear.push('cookies');
-    if (options.storage) storagesToClear.push('localstorage', 'indexdb', 'websql');
+    if (options.storage) storagesToClear.push('localstorage', 'indexdb', 'filesystem', 'shadercache', 'serviceworkers');
 
     if (storagesToClear.length > 0) {
       await targetSession.clearStorageData({
@@ -487,9 +487,12 @@ ipcMain.handle('clear-cache', async (event, options = {}) => {
   }
 });
 
-ipcMain.handle('get-cache-size', async () => {
+ipcMain.handle('get-cache-size', async (event, options = {}) => {
   try {
-    const bytes = await session.defaultSession.getCacheSize();
+    const targetSession = options?.profileId
+      ? session.fromPartition(`persist:profile_${options.profileId}`)
+      : session.defaultSession;
+    const bytes = await targetSession.getCacheSize();
     const mb = (bytes / (1024 * 1024)).toFixed(2);
     return { bytes, mb: `${mb} MB` };
   } catch (err) {

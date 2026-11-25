@@ -10,7 +10,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Cache & Storage management
   clearCache: (options) => ipcRenderer.invoke('clear-cache', options),
-  getCacheSize: () => ipcRenderer.invoke('get-cache-size'),
+  getCacheSize: (options) => ipcRenderer.invoke('get-cache-size', options),
 
   // DevTools
   openDevTools: () => ipcRenderer.invoke('open-devtools'),

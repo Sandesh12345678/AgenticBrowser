@@ -1,6 +1,11 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { useBrowser } from '../context/BrowserContext';
 import NewTabPage from './NewTabPage';
+import ContextMenu from './ContextMenu';
+import {
+  ArrowLeft, ArrowRight, RotateCw, Bookmark, BookmarkCheck,
+  Code2, Search, Printer, Save, ExternalLink, Copy, X as XIcon
+} from 'lucide-react';
 
 export default function WebviewContainer() {
   const {
@@ -10,10 +15,125 @@ export default function WebviewContainer() {
     webviewRefs,
     logHistory,
     addTab,
-    activeProfileId
+    activeProfileId,
+    goBack,
+    goForward,
+    reloadTab,
+    toggleBookmark,
+    isBookmarked,
+    viewSource,
+    printActivePage,
+    saveActivePage,
+    inspectElement,
+    isIncognitoWindow
   } = useBrowser();
 
+  // Page-level context menu state
+  const [pageCtx, setPageCtx] = useState(null); // { x, y, tabId }
+
+  const handlePageContextMenu = useCallback((e, tabId) => {
+    e.preventDefault();
+    setPageCtx({ x: e.clientX, y: e.clientY, tabId });
+  }, []);
+
+  const buildPageMenuItems = useCallback((tabId) => {
+    const tab = tabs.find(t => t.id === tabId);
+    if (!tab) return [];
+    const isBlank = !tab.url || tab.url === 'about:blank';
+    const bookmarked = !isBlank && !isIncognitoWindow && isBookmarked(tab.url);
+
+    return [
+      {
+        label: 'Back',
+        icon: <ArrowLeft size={14} />,
+        shortcut: 'Alt+←',
+        disabled: !tab.canGoBack,
+        onClick: () => goBack(tabId)
+      },
+      {
+        label: 'Forward',
+        icon: <ArrowRight size={14} />,
+        shortcut: 'Alt+→',
+        disabled: !tab.canGoForward,
+        onClick: () => goForward(tabId)
+      },
+      {
+        label: 'Reload',
+        icon: <RotateCw size={14} />,
+        shortcut: 'Ctrl+R',
+        disabled: isBlank,
+        onClick: () => reloadTab(tabId)
+      },
+      { divider: true },
+      {
+        label: bookmarked ? 'Remove Bookmark' : 'Bookmark Page',
+        icon: bookmarked ? <BookmarkCheck size={14} /> : <Bookmark size={14} />,
+        shortcut: 'Ctrl+D',
+        disabled: isBlank || isIncognitoWindow,
+        onClick: () => toggleBookmark(tab)
+      },
+      {
+        label: 'Copy Page URL',
+        icon: <Copy size={14} />,
+        disabled: isBlank,
+        onClick: () => { if (tab.url) navigator.clipboard.writeText(tab.url).catch(() => {}); }
+      },
+      {
+        label: 'Open URL in New Tab',
+        icon: <ExternalLink size={14} />,
+        disabled: isBlank,
+        onClick: () => { if (tab.url) addTab({ url: tab.url }); }
+      },
+      {
+        label: 'Search selected text',
+        icon: <Search size={14} />,
+        onClick: () => {
+          const sel = window.getSelection()?.toString()?.trim();
+          if (sel) addTab({ url: `https://www.google.com/search?q=${encodeURIComponent(sel)}` });
+        }
+      },
+      { divider: true },
+      {
+        label: 'Save Page As…',
+        icon: <Save size={14} />,
+        shortcut: 'Ctrl+S',
+        disabled: isBlank,
+        onClick: () => saveActivePage()
+      },
+      {
+        label: 'Print…',
+        icon: <Printer size={14} />,
+        shortcut: 'Ctrl+P',
+        disabled: isBlank,
+        onClick: () => printActivePage()
+      },
+      {
+        label: 'View Page Source',
+        icon: <Code2 size={14} />,
+        shortcut: 'Ctrl+U',
+        disabled: isBlank,
+        onClick: () => viewSource()
+      },
+      { divider: true },
+      {
+        label: 'Inspect Element',
+        icon: <Code2 size={14} />,
+        shortcut: 'F12',
+        onClick: () => inspectElement()
+      }
+    ];
+  }, [tabs, isIncognitoWindow, isBookmarked, goBack, goForward, reloadTab, toggleBookmark, addTab, saveActivePage, printActivePage, viewSource, inspectElement]);
+
   return (
+    <>
+      {pageCtx && (
+        <ContextMenu
+          x={pageCtx.x}
+          y={pageCtx.y}
+          items={buildPageMenuItems(pageCtx.tabId)}
+          onClose={() => setPageCtx(null)}
+        />
+      )}
     <div
       style={{
         flex: 1,
@@ -39,6 +159,7 @@ export default function WebviewContainer() {
               height: '100%',
               display: isActive ? 'block' : 'none'
             }}
+            onContextMenu={(e) => handlePageContextMenu(e, tab.id)}
           >
             {isBlank ? (
               <NewTabPage />
@@ -57,6 +178,7 @@ export default function WebviewContainer() {
         );
       })}
     </div>
+    </>
   );
 }
 

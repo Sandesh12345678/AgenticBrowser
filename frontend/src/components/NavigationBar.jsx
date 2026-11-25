@@ -10,7 +10,6 @@ import {
   Star,
   History,
   Bookmark,
-  Trash2,
   Settings,
   Sparkles,
   Shield,
@@ -52,7 +51,6 @@ export default function NavigationBar() {
     setIsBookmarksOpen,
     isSidePanelOpen,
     setIsSidePanelOpen,
-    clearBrowsingCache,
     formatUrlOrQuery
   } = useBrowser();
 
@@ -379,18 +377,6 @@ export default function NavigationBar() {
           title="Browsing History (Ctrl+H)"
         >
           <History size={16} />
-        </button>
-
-        {/* Quick Cache Clear */}
-        <button
-          className="btn-icon"
-          onClick={async () => {
-            const res = await clearBrowsingCache();
-            alert(res.message || 'Browser cache & storage cleared');
-          }}
-          title="Clear Browsing Cache & Storage"
-        >
-          <Trash2 size={15} />
         </button>
 
         {/* Zoom Controls */}

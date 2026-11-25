@@ -154,6 +154,12 @@ app.on('web-contents-created', (event, contents) => {
     }
     return { action: 'deny' };
   });
+
+  // Suppress Electron's built-in context menu for webview contents so our
+  // custom React context menu (forwarded via the 'context-menu' webview event) is used instead.
+  contents.on('context-menu', (e) => {
+    e.preventDefault();
+  });
 });
 
 const isDev = process.argv.includes('--dev') || process.env.NODE_ENV === 'development';
@@ -458,27 +464,27 @@ ipcMain.handle('window-is-maximized', (event) => {
 // Cache & Browsing Data Management
 ipcMain.handle('clear-cache', async (event, options = {}) => {
   try {
-    const targetSession = options.profileId
-      ? session.fromPartition(`persist:profile_${options.profileId}`)
-      : session.defaultSession;
-
-    if (options.cache !== false) {
-      await targetSession.clearCache();
+    // Always clear both the profile session AND defaultSession
+    // (webviews may use either depending on partition assignment)
+    const sessions = [session.defaultSession];
+    if (options.profileId) {
+      sessions.push(session.fromPartition(`persist:profile_${options.profileId}`));
     }
 
+    // Valid clearStorageData storages for current Electron versions
     const storagesToClear = [];
     if (options.cookies) storagesToClear.push('cookies');
-    if (options.storage) storagesToClear.push('localstorage', 'indexdb', 'filesystem', 'shadercache', 'serviceworkers');
+    if (options.storage) storagesToClear.push('localstorage', 'indexdb');
 
-    if (storagesToClear.length > 0) {
-      await targetSession.clearStorageData({
-        storages: storagesToClear
-      });
+    for (const sess of sessions) {
+      if (options.cache !== false) {
+        await sess.clearCache();
+      }
+      if (storagesToClear.length > 0) {
+        await sess.clearStorageData({ storages: storagesToClear });
+      }
+      try { await sess.cookies.flushStore(); } catch {}
     }
-
-    try {
-      await targetSession.cookies.flushStore();
-    } catch {}
 
     return { success: true, message: 'Browsing data cleared successfully' };
   } catch (err) {

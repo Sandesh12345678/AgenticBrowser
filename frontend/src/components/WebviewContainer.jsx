@@ -31,12 +31,22 @@ export default function WebviewContainer() {
   // Page-level context menu state
   const [pageCtx, setPageCtx] = useState(null); // { x, y, tabId }
 
+  // Auto-close the context menu whenever the active tab changes
+  useEffect(() => {
+    setPageCtx(null);
+  }, [activeTabId]);
+
   const handlePageContextMenu = useCallback((e, tabId) => {
     e.preventDefault();
     setPageCtx({ x: e.clientX, y: e.clientY, tabId });
   }, []);
 
-  const buildPageMenuItems = useCallback((tabId) => {
+  // Called from WebviewItem when right-click fires inside the webview (separate process)
+  const handleWebviewContextMenu = useCallback((x, y, tabId) => {
+    setPageCtx({ x, y, tabId });
+  }, []);
+
+  const buildPageMenuItems = useCallback((tabId, ctxX, ctxY) => {
     const tab = tabs.find(t => t.id === tabId);
     if (!tab) return [];
     const isBlank = !tab.url || tab.url === 'about:blank';
@@ -88,8 +98,17 @@ export default function WebviewContainer() {
         label: 'Search selected text',
         icon: <Search size={14} />,
         onClick: () => {
-          const sel = window.getSelection()?.toString()?.trim();
-          if (sel) addTab({ url: `https://www.google.com/search?q=${encodeURIComponent(sel)}` });
+          // Try to get selected text from inside the active webview first, then fall back to outer frame
+          const webview = webviewRefs.current[tabId];
+          if (webview && typeof webview.executeJavaScript === 'function') {
+            webview.executeJavaScript('window.getSelection().toString()').then(sel => {
+              const text = sel?.trim();
+              if (text) addTab({ url: `https://www.google.com/search?q=${encodeURIComponent(text)}` });
+            }).catch(() => {});
+          } else {
+            const sel = window.getSelection()?.toString()?.trim();
+            if (sel) addTab({ url: `https://www.google.com/search?q=${encodeURIComponent(sel)}` });
+          }
         }
       },
       { divider: true },
@@ -119,7 +138,8 @@ export default function WebviewContainer() {
         label: 'Inspect Element',
         icon: <Code2 size={14} />,
         shortcut: 'F12',
-        onClick: () => inspectElement()
+        // Pass the right-click coordinates so DevTools highlights the exact element
+        onClick: () => inspectElement(ctxX, ctxY)
       }
     ];
   }, [tabs, isIncognitoWindow, isBookmarked, goBack, goForward, reloadTab, toggleBookmark, addTab, saveActivePage, printActivePage, viewSource, inspectElement]);
@@ -130,7 +150,7 @@ export default function WebviewContainer() {
         <ContextMenu
           x={pageCtx.x}
           y={pageCtx.y}
-          items={buildPageMenuItems(pageCtx.tabId)}
+          items={buildPageMenuItems(pageCtx.tabId, pageCtx.x, pageCtx.y)}
           onClose={() => setPageCtx(null)}
         />
       )}
@@ -172,6 +192,7 @@ export default function WebviewContainer() {
                 updateTab={updateTab}
                 logHistory={logHistory}
                 addTab={addTab}
+                onContextMenu={(x, y) => handleWebviewContextMenu(x, y, tab.id)}
               />
             )}
           </div>
@@ -409,7 +430,8 @@ function WebviewItem({
   webviewRefs,
   updateTab,
   logHistory,
-  addTab
+  addTab,
+  onContextMenu
 }) {
   const elRef = useRef(null);
 
@@ -534,6 +556,17 @@ function WebviewItem({
     webview.addEventListener('new-window', handleNewWindow);
     webview.addEventListener('did-fail-load', handleDidFailLoad);
 
+    // Right-click inside the webview fires a native 'context-menu' event (not a DOM event).
+    // e.x / e.y are relative to the webview element — convert to window coords by adding
+    // the webview's bounding rect so the menu renders at the exact click position.
+    const handleContextMenu = (e) => {
+      if (typeof onContextMenu === 'function') {
+        const rect = webview.getBoundingClientRect();
+        onContextMenu(rect.left + e.x, rect.top + e.y);
+      }
+    };
+    webview.addEventListener('context-menu', handleContextMenu);
+
     return () => {
       webview.removeEventListener('did-start-loading', handleDidStartLoading);
       webview.removeEventListener('did-stop-loading', handleDidStopLoading);
@@ -543,8 +576,9 @@ function WebviewItem({
       webview.removeEventListener('did-navigate-in-page', handleDidNavigateInPage);
       webview.removeEventListener('new-window', handleNewWindow);
       webview.removeEventListener('did-fail-load', handleDidFailLoad);
+      webview.removeEventListener('context-menu', handleContextMenu);
     };
-  }, [tab.id, tab.isIncognito, tab.loadError]);
+  }, [tab.id, tab.isIncognito, tab.loadError, onContextMenu]);
 
   // Determine partition: in-memory for incognito, persistent per profile
   const partition = tab.isIncognito

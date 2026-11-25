@@ -34,21 +34,23 @@ export default function SettingsModal() {
   // Fetch cache size when opening cache tab
   useEffect(() => {
     if (isSettingsOpen && window.electronAPI) {
-      window.electronAPI.getCacheSize().then(res => {
+      window.electronAPI.getCacheSize({ profileId: activeProfileId }).then(res => {
         setCacheSize(res.mb || '0 MB');
       }).catch(() => {
         setCacheSize('Unknown');
       });
     }
-  }, [isSettingsOpen, activeTab]);
+  }, [isSettingsOpen, activeTab, activeProfileId]);
 
   if (!isSettingsOpen) return null;
 
   const handleClearCache = async () => {
     setIsClearing(true);
     await clearBrowsingCache({ cache: true, cookies: true, storage: true });
+    // Wait for Chromium's disk cache to fully flush before re-reading size
+    await new Promise(resolve => setTimeout(resolve, 800));
     if (window.electronAPI) {
-      const res = await window.electronAPI.getCacheSize();
+      const res = await window.electronAPI.getCacheSize({ profileId: activeProfileId });
       setCacheSize(res.mb || '0 MB');
     }
     setIsClearing(false);
@@ -327,7 +329,7 @@ export default function SettingsModal() {
                 </div>
 
                 <p style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                  Clearing cache releases disk memory and resets session cookies using Chromium's <code>session.clearCache()</code> and <code>session.clearStorageData()</code>.
+                  Clearing cache releases disk memory and resets session cookies, local storage, and indexed databases.
                 </p>
               </div>
             )}

@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState, useCallback } from 'react';
 import { useBrowser } from '../context/BrowserContext';
-import { Plus, X, Globe, Shield, Minus, Square, ExternalLink, User } from 'lucide-react';
+import { Plus, X, Globe, Shield, Minus, Square, ExternalLink, User, RefreshCw, Copy, Clipboard } from 'lucide-react';
+import ContextMenu from './ContextMenu';
 
 export default function TabBar() {
   const {
@@ -9,24 +10,100 @@ export default function TabBar() {
     setActiveTabId,
     addTab,
     closeTab,
+    reopenLastClosedTab,
+    reloadTab,
+    navigateTo,
     openIncognitoBrowser,
     isIncognitoWindow,
     profiles,
     activeProfileId,
     setIsProfileOpen,
     user,
-    setIsAuthOpen
+    setIsAuthOpen,
+    closedTabsStack
   } = useBrowser();
 
   const activeTab = tabs.find(t => t.id === activeTabId) || tabs[0];
   const isPrivate = isIncognitoWindow || !!activeTab?.isIncognito;
   const activeProfile = isPrivate ? null : (profiles.find(p => p.id === activeProfileId) || null);
 
+  // Tab context menu state
+  const [tabCtx, setTabCtx] = useState(null); // { x, y, tab }
+
   const handleMinimize = () => window.electronAPI?.minimizeWindow();
   const handleMaximize = () => window.electronAPI?.maximizeWindow();
   const handleClose = () => window.electronAPI?.closeWindow();
 
+  // Build items for the tab right-click menu
+  const buildTabMenuItems = useCallback((tab) => {
+    if (!tab) return [];
+    const isBlank = !tab.url || tab.url === 'about:blank';
+    const otherTabs = tabs.filter(t => t.id !== tab.id);
+    return [
+      {
+        label: 'New Tab',
+        icon: <Plus size={14} />,
+        shortcut: 'Ctrl+T',
+        onClick: () => addTab()
+      },
+      {
+        label: 'Duplicate Tab',
+        icon: <Copy size={14} />,
+        disabled: isBlank,
+        onClick: () => addTab({ url: tab.url, isIncognito: tab.isIncognito })
+      },
+      { divider: true },
+      {
+        label: 'Reload Tab',
+        icon: <RefreshCw size={14} />,
+        shortcut: 'Ctrl+R',
+        disabled: isBlank,
+        onClick: () => reloadTab(tab.id)
+      },
+      {
+        label: 'Copy Tab URL',
+        icon: <Clipboard size={14} />,
+        disabled: isBlank,
+        onClick: () => {
+          if (tab.url) navigator.clipboard.writeText(tab.url).catch(() => {});
+        }
+      },
+      { divider: true },
+      {
+        label: 'Close Tab',
+        icon: <X size={14} />,
+        shortcut: 'Ctrl+W',
+        danger: true,
+        onClick: () => closeTab(tab.id)
+      },
+      {
+        label: 'Close Other Tabs',
+        icon: <X size={14} />,
+        disabled: otherTabs.length === 0,
+        danger: true,
+        onClick: () => otherTabs.forEach(t => closeTab(t.id))
+      },
+      {
+        label: 'Reopen Closed Tab',
+        icon: <Clipboard size={14} />,
+        shortcut: 'Ctrl+Shift+T',
+        disabled: !closedTabsStack || closedTabsStack.length === 0,
+        onClick: () => reopenLastClosedTab()
+      }
+    ];
+  }, [tabs, closedTabsStack, addTab, reloadTab, closeTab, reopenLastClosedTab]);
+
   return (
+    <>
+    {/* Tab context menu */}
+    {tabCtx && (
+      <ContextMenu
+        x={tabCtx.x}
+        y={tabCtx.y}
+        items={buildTabMenuItems(tabCtx.tab)}
+        onClose={() => setTabCtx(null)}
+      />
+    )}
     <div
       style={{
         display: 'flex',
@@ -90,6 +167,11 @@ export default function TabBar() {
             <div
               key={tab.id}
               onClick={() => setActiveTabId(tab.id)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setActiveTabId(tab.id);
+                setTabCtx({ x: e.clientX, y: e.clientY, tab });
+              }}
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -361,5 +443,6 @@ export default function TabBar() {
         }
       `}</style>
     </div>
+    </>
   );
 }

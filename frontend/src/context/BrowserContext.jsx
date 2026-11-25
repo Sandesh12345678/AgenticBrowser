@@ -1164,6 +1164,7 @@ export function BrowserProvider({ children }) {
         addTab,
         closeTab,
         reopenLastClosedTab,
+        closedTabsStack,
         switchNextTab,
         switchPrevTab,
         jumpToTab,

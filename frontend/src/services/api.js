@@ -1,4 +1,4 @@
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:5000/api';
 
 class ApiService {
   setToken(token) {
@@ -219,6 +219,21 @@ class ApiService {
 
   async checkHealth() {
     return this.request('/health');
+  }
+
+  async getAgentStatus() {
+    return this.request('/agent/status');
+  }
+
+  async askAgent(payload, signal) {
+    const body = typeof payload === 'string'
+      ? { prompt: payload, pageContext: signal }
+      : payload;
+    return this.request('/agent/respond', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      ...(signal && typeof payload !== 'string' ? { signal } : {})
+    });
   }
 }
 

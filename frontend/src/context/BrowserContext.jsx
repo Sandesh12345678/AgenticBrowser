@@ -1,5 +1,17 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { api } from '../services/api';
+import {
+  waitForWebviewDomReady,
+  waitForWebviewRef,
+  loadWebviewUrlAndWait,
+  settleAfterInteraction,
+  observeWebview,
+  clickInWebview,
+  typeInWebview,
+  scrollWebview,
+  playMediaInWebview,
+  scrapeWebview
+} from '../services/browserAgent';
 
 const BrowserContext = createContext(null);
 
@@ -82,8 +94,18 @@ export function BrowserProvider({ children }) {
   ]);
   const [activeTabId, setActiveTabId] = useState('tab-1');
 
-  // References to webview DOM elements
+  // References to webview DOM elements and latest tab refs for multi-step agent actions
   const webviewRefs = useRef({});
+  const tabsRef = useRef(tabs);
+  const activeTabIdRef = useRef(activeTabId);
+
+  useEffect(() => {
+    tabsRef.current = tabs;
+  }, [tabs]);
+
+  useEffect(() => {
+    activeTabIdRef.current = activeTabId;
+  }, [activeTabId]);
 
   // Active Tab object
   const activeTab = tabs.find(t => t.id === activeTabId) || tabs[0];
@@ -333,19 +355,24 @@ export function BrowserProvider({ children }) {
 
   // Tab operations
   const addTab = (options = {}) => {
-    const newId = 'tab-' + Date.now();
+    const newId = 'tab-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
     const isIncog = isIncognitoWindow || !!options.isIncognito;
     const newTab = {
       id: newId,
       title: isIncog ? 'Incognito Tab' : 'New Tab',
       url: options.url || 'about:blank',
       favicon: '',
-      isLoading: false,
+      isLoading: Boolean(options.url && options.url !== 'about:blank'),
       canGoBack: false,
       canGoForward: false,
       isIncognito: isIncog
     };
-    setTabs(prev => [...prev, newTab]);
+    setTabs(prev => {
+      const next = [...prev, newTab];
+      tabsRef.current = next;
+      return next;
+    });
+    activeTabIdRef.current = newId;
     setActiveTabId(newId);
     return newId;
   };
@@ -384,9 +411,11 @@ export function BrowserProvider({ children }) {
         }
         return prev;
       }
-      if (activeTabId === idToClose) {
+      tabsRef.current = filtered;
+      if (activeTabIdRef.current === idToClose) {
         const closedIndex = prev.findIndex(t => t.id === idToClose);
         const nextActive = filtered[Math.max(0, closedIndex - 1)];
+        activeTabIdRef.current = nextActive.id;
         setActiveTabId(nextActive.id);
       }
       return filtered;
@@ -394,7 +423,11 @@ export function BrowserProvider({ children }) {
   };
 
   const updateTab = (id, partial) => {
-    setTabs(prev => prev.map(t => (t.id === id ? { ...t, ...partial } : t)));
+    setTabs(prev => {
+      const next = prev.map(t => (t.id === id ? { ...t, ...partial } : t));
+      tabsRef.current = next;
+      return next;
+    });
   };
 
   const navigateTo = (url, tabId = activeTabId) => {
@@ -419,6 +452,224 @@ export function BrowserProvider({ children }) {
           console.warn('Navigation error:', err);
         }
       }
+    }
+  };
+
+  const navigateAndWaitForReady = async (targetUrl, { newTab = false } = {}) => {
+    const currentTabId = activeTabIdRef.current;
+    const currentTab = tabsRef.current.find(t => t.id === currentTabId);
+
+    if (newTab || !currentTab) {
+      const createdTabId = addTab({
+        url: targetUrl,
+        isIncognito: Boolean(currentTab?.isIncognito)
+      });
+      const createdWebview = await waitForWebviewRef(webviewRefs, createdTabId);
+      await waitForWebviewDomReady(createdWebview);
+      await new Promise(resolve => window.setTimeout(resolve, 350));
+      return {
+        tabId: createdTabId,
+        url: createdWebview.getURL?.() || targetUrl,
+        title: createdWebview.getTitle?.() || targetUrl
+      };
+    }
+
+    const existingWebview = webviewRefs.current[currentTabId];
+    updateTab(currentTabId, existingWebview
+      ? { isLoading: true, loadError: null }
+      : { url: targetUrl, isLoading: true, loadError: null });
+
+    const webview = existingWebview || await waitForWebviewRef(webviewRefs, currentTabId);
+    if (existingWebview) {
+      await loadWebviewUrlAndWait(webview, targetUrl);
+    } else {
+      await waitForWebviewDomReady(webview);
+      await new Promise(resolve => window.setTimeout(resolve, 350));
+    }
+
+    return {
+      tabId: currentTabId,
+      url: webview.getURL?.() || targetUrl,
+      title: webview.getTitle?.() || targetUrl
+    };
+  };
+
+  const getActiveReadyWebview = async () => {
+    const tabId = activeTabIdRef.current;
+    const currentTab = tabsRef.current.find(t => t.id === tabId);
+    if (!currentTab || !currentTab.url || currentTab.url === 'about:blank') {
+      throw new Error('No web page is loaded in the active tab yet.');
+    }
+    const webview = webviewRefs.current[tabId] || await waitForWebviewRef(webviewRefs, tabId);
+    await waitForWebviewDomReady(webview);
+    return { tabId, webview, currentTab };
+  };
+
+  const observeBrowserState = async () => {
+    const currentTabs = tabsRef.current;
+    const currentActiveId = activeTabIdRef.current;
+    const currentActive = currentTabs.find(t => t.id === currentActiveId) || currentTabs[0];
+    const webview = webviewRefs.current[currentActiveId];
+
+    let dom = null;
+    if (webview && currentActive?.url && !currentActive.url.startsWith('about:')) {
+      try {
+        if (webview.dataset.agentDomReady !== 'true') {
+          await waitForWebviewDomReady(webview, 6000);
+        }
+        dom = await observeWebview(webview);
+      } catch {
+        dom = null;
+      }
+    }
+
+    return {
+      activeTab: currentActive
+        ? {
+            id: currentActive.id,
+            title: dom?.title || currentActive.title,
+            url: dom?.url || currentActive.url,
+            isLoading: Boolean(currentActive.isLoading),
+            isIncognito: Boolean(currentActive.isIncognito)
+          }
+        : null,
+      tabs: currentTabs.map(t => ({
+        id: t.id,
+        title: t.title,
+        url: t.url,
+        isActive: t.id === currentActiveId
+      })),
+      dom
+    };
+  };
+
+  const executeAgentAction = async (action) => {
+    if (!action || typeof action.type !== 'string') {
+      throw new Error('Invalid agent action.');
+    }
+
+    switch (action.type) {
+      case 'navigate': {
+        const nav = await navigateAndWaitForReady(action.url, { newTab: Boolean(action.newTab) });
+        return { summary: `Navigated to ${nav.title} (${nav.url}).` };
+      }
+
+      case 'search_web': {
+        const engineKey = action.engine && SEARCH_ENGINES[action.engine]
+          ? action.engine
+          : (SEARCH_ENGINES[settings.search_engine] ? settings.search_engine : 'google');
+        const engine = SEARCH_ENGINES[engineKey];
+        const searchUrl = `${engine.queryUrl}${encodeURIComponent(action.query)}`;
+        const nav = await navigateAndWaitForReady(searchUrl, { newTab: Boolean(action.newTab) });
+        return { summary: `Searched ${engine.name} for "${action.query}" (${nav.url}).` };
+      }
+
+      case 'click': {
+        const { webview } = await getActiveReadyWebview();
+        const res = await clickInWebview(webview, action);
+        return {
+          summary: `Clicked "${res.label || 'element'}"${res.href ? ` (${res.href})` : ''}.`
+        };
+      }
+
+      case 'type': {
+        const { webview } = await getActiveReadyWebview();
+        const res = await typeInWebview(webview, action);
+        return {
+          summary: `Typed "${action.text}" into ${res.tag}${res.submitted ? ' and submitted' : ''}.`
+        };
+      }
+
+      case 'scroll': {
+        const { webview } = await getActiveReadyWebview();
+        const res = await scrollWebview(webview, action);
+        return {
+          summary: `Scrolled ${action.direction} (scrollY: ${res.scrollY}/${res.scrollHeight}).`
+        };
+      }
+
+      case 'wait': {
+        const ms = action.ms || 1200;
+        await new Promise(resolve => window.setTimeout(resolve, ms));
+        return { summary: `Waited ${ms}ms.` };
+      }
+
+      case 'tab': {
+        const currentTabs = tabsRef.current;
+        const currentActiveId = activeTabIdRef.current;
+        if (action.operation === 'new') {
+          if (action.url) {
+            const nav = await navigateAndWaitForReady(action.url, { newTab: true });
+            return { summary: `Opened new tab at ${nav.url}.` };
+          }
+          const createdId = addTab({ isIncognito: Boolean(activeTab?.isIncognito) });
+          return { summary: `Opened new blank tab (${createdId}).` };
+        }
+        if (action.operation === 'switch') {
+          const target = currentTabs.find(t => t.id === action.tabId);
+          if (!target) throw new Error(`Tab "${action.tabId}" was not found.`);
+          activeTabIdRef.current = target.id;
+          setActiveTabId(target.id);
+          return { summary: `Switched to tab "${target.title}".` };
+        }
+        if (action.operation === 'close') {
+          if (currentTabs.length <= 1) {
+            throw new Error('Cannot close the last remaining browser tab.');
+          }
+          const targetId = action.tabId && currentTabs.some(t => t.id === action.tabId)
+            ? action.tabId
+            : currentActiveId;
+          closeTab(targetId);
+          return { summary: `Closed tab ${targetId}.` };
+        }
+        if (action.operation === 'back') {
+          const webview = webviewRefs.current[currentActiveId];
+          if (!webview || !webview.canGoBack?.()) {
+            throw new Error('Cannot go back in the active tab.');
+          }
+          webview.goBack();
+          await settleAfterInteraction(webview);
+          return { summary: 'Navigated back.' };
+        }
+        if (action.operation === 'forward') {
+          const webview = webviewRefs.current[currentActiveId];
+          if (!webview || !webview.canGoForward?.()) {
+            throw new Error('Cannot go forward in the active tab.');
+          }
+          webview.goForward();
+          await settleAfterInteraction(webview);
+          return { summary: 'Navigated forward.' };
+        }
+        if (action.operation === 'reload') {
+          const webview = webviewRefs.current[currentActiveId];
+          if (!webview) throw new Error('No active webview to reload.');
+          reloadTab(currentActiveId);
+          await settleAfterInteraction(webview, 8000);
+          return { summary: 'Reloaded active tab.' };
+        }
+        throw new Error(`Unsupported tab operation: ${action.operation}`);
+      }
+
+      case 'play_media': {
+        const { webview } = await getActiveReadyWebview();
+        const res = await playMediaInWebview(webview, action);
+        return { summary: `Playing media on "${res.title || 'active page'}".` };
+      }
+
+      case 'scrape': {
+        const { webview } = await getActiveReadyWebview();
+        const scraped = await scrapeWebview(webview, action);
+        const headingCount = scraped.raw?.headings?.length ?? 0;
+        const tableCount = scraped.raw?.tables?.length ?? 0;
+        const linkCount = scraped.raw?.links?.length ?? 0;
+        return {
+          summary: `Scraped page as ${scraped.format.toUpperCase()} (${scraped.mode}): ${headingCount} headings, ${tableCount} tables, ${linkCount} links.`,
+          scraped
+        };
+      }
+
+      default:
+        throw new Error(`Unsupported action type: ${action.type}`);
     }
   };
 
@@ -1176,6 +1427,8 @@ export function BrowserProvider({ children }) {
         stopTabLoading,
         updateTab,
         navigateTo,
+        observeBrowserState,
+        executeAgentAction,
         reloadTab,
         goBack,
         goForward,

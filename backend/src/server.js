@@ -11,6 +11,7 @@ import settingsRoutes from './routes/settings.js';
 import profilesRoutes from './routes/profiles.js';
 import shortcutsRoutes from './routes/shortcuts.js';
 import authRoutes from './routes/auth.js';
+import agentRoutes from './routes/agent.js';
 import { isSupabaseConfigured } from './config/supabase.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -41,6 +42,7 @@ app.use('/api/bookmarks', bookmarksRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use('/api/profiles', profilesRoutes);
 app.use('/api/shortcuts', shortcutsRoutes);
+app.use('/api/agent', agentRoutes);
 
 // Health & System Info
 app.get('/api/health', (req, res) => {
@@ -63,7 +65,7 @@ app.use((err, req, res, next) => {
   res.status(500).json({ success: false, message: err.message || 'Internal Server Error' });
 });
 
-app.listen(PORT, () => {
-  console.log(`🚀 AI-Browser Backend Server listening on http://localhost:${PORT}`);
+app.listen(PORT, '127.0.0.1', () => {
+  console.log(`🚀 AI-Browser Backend Server listening on http://127.0.0.1:${PORT}`);
   console.log(`📡 Supabase PostgreSQL Mode: ${isSupabaseConfigured ? 'Connected' : 'Offline In-Memory Resilient Store'}`);
 });

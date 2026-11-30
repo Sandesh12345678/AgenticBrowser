@@ -29,6 +29,9 @@
   ],
   "author": "SEDA-A Group No. 11",
   "license": "MIT",
+  "dependencies": {
+    "all": "^0.0.0"
+  },
   "devDependencies": {
     "concurrently": "^9.1.2",
     "electron": "^35.0.0",

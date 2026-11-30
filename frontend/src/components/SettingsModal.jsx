@@ -64,7 +64,7 @@ export default function SettingsModal() {
     { id: 'privacy', label: 'Privacy & Security', icon: Shield },
     { id: 'cache', label: 'Cache & Storage', icon: HardDrive },
     { id: 'profiles', label: 'Profiles & Sync', icon: User },
-    { id: 'ai', label: 'AI Co-Pilot (Phase 2)', icon: Sparkles }
+    { id: 'ai', label: 'AI Co-Pilot', icon: Sparkles }
   ];
 
   return (
@@ -411,25 +411,15 @@ export default function SettingsModal() {
                       VIT Project Architecture: AI Co-Pilot Ready
                     </div>
                     <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-                      Connected to Chrome DevTools Protocol (CDP) & Google Gemini 2.0 Flash
+                      Gemini powers contextual responses for the active tab.
                     </div>
                   </div>
                 </div>
 
                 <div>
-                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 500, marginBottom: '6px', color: 'var(--text-primary)' }}>
-                    Google Gemini API Key
-                  </label>
-                  <input
-                    type="password"
-                    className="input-field"
-                    placeholder="Enter AI API Key (AIzaSy...)"
-                    value={settings.gemini_api_key || ''}
-                    onChange={(e) => saveSettings({ gemini_api_key: e.target.value })}
-                  />
-                  <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
-                    Stored securely for autonomous page analysis and DevTools automation.
-                  </p>
+                  <div style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                    Gemini reads <code>GEMINI_API_KEY</code> from the project-root <code>.env</code> file on the backend. Restart the backend after changing it. The key is not sent to or stored in browser settings.
+                  </div>
                 </div>
 
                 <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '14px' }}>

@@ -60,9 +60,9 @@ It provides a Chrome-grade browsing experience with tab management, incognito mo
 
 7. **25% Split-Screen AI Side Panel**:
    - Dedicated side panel layout matching the autonomous agentic architecture.
-   - Observes active tab URL and title.
-   - Visual status badges for the ReAct loop: **Observe → Reason → Act → Verify**.
-   - Interactive prompt input and real-time action logs stream.
+   - Observes active tab URL, title, open tabs, media state, and indexed interactive DOM elements.
+   - Visual status badges for the multi-step ReAct loop: **Observe → Reason → Act → Verify**.
+   - Autonomously executes full-browser workflows across any site: navigation, web search, clicking, typing/form submission, scrolling, tab management, media playback, and structured web scraping (JSON, CSV, Markdown) with human-in-the-loop pauses for logins, OTPs, payments, and CAPTCHAs.
 
 8. **Multi-Tenant User Account & Email OTP Authentication**:
    - Isolated multi-tenant account architecture ensuring complete privacy between shared/hosted browser users.

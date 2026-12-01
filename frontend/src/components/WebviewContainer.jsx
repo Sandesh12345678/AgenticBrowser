@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useLayoutEffect, useRef, useState, useCallback } from 'react';
 import { useBrowser } from '../context/BrowserContext';
 import NewTabPage from './NewTabPage';
 import ContextMenu from './ContextMenu';
@@ -448,17 +448,24 @@ function WebviewItem({
     }
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const webview = elRef.current;
     if (!webview) return;
 
     webviewRefs.current[tab.id] = webview;
+    webview.dataset.agentDomReady = 'false';
 
     const handleDidStartLoading = () => {
+      webview.dataset.agentDomReady = 'false';
       updateTab(tab.id, { isLoading: true, loadError: null });
     };
 
+    const handleDomReady = () => {
+      webview.dataset.agentDomReady = 'true';
+    };
+
     const handleDidStopLoading = () => {
+      webview.dataset.agentDomReady = 'true';
       updateTab(tab.id, {
         isLoading: false,
         canGoBack: webview.canGoBack ? webview.canGoBack() : false,
@@ -548,6 +555,7 @@ function WebviewItem({
     };
 
     webview.addEventListener('did-start-loading', handleDidStartLoading);
+    webview.addEventListener('dom-ready', handleDomReady);
     webview.addEventListener('did-stop-loading', handleDidStopLoading);
     webview.addEventListener('page-title-updated', handlePageTitleUpdated);
     webview.addEventListener('page-favicon-updated', handlePageFaviconUpdated);
@@ -568,7 +576,11 @@ function WebviewItem({
     webview.addEventListener('context-menu', handleContextMenu);
 
     return () => {
+      if (webviewRefs.current[tab.id] === webview) {
+        delete webviewRefs.current[tab.id];
+      }
       webview.removeEventListener('did-start-loading', handleDidStartLoading);
+      webview.removeEventListener('dom-ready', handleDomReady);
       webview.removeEventListener('did-stop-loading', handleDidStopLoading);
       webview.removeEventListener('page-title-updated', handlePageTitleUpdated);
       webview.removeEventListener('page-favicon-updated', handlePageFaviconUpdated);

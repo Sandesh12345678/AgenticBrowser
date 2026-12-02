@@ -55,6 +55,29 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('open-tab-from-main', handler);
   },
 
+  // Browser-wide window, popup & JS dialog awareness
+  getOwnWindowId: () => ipcRenderer.invoke('get-own-window-id'),
+  getBrowserWindows: () => ipcRenderer.invoke('get-browser-windows'),
+  focusBrowserWindow: (windowId) => ipcRenderer.invoke('focus-browser-window', windowId),
+  closeBrowserWindow: (windowId) => ipcRenderer.invoke('close-browser-window', windowId),
+  executeInWebContents: (webContentsId, script) => ipcRenderer.invoke('execute-in-webcontents', { webContentsId, script }),
+  setUnloadPolicy: (webContentsId, allowOnce = true) => ipcRenderer.invoke('set-unload-policy', { webContentsId, allowOnce }),
+  onBrowserWindowsChanged: (callback) => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('browser-windows-changed', handler);
+    return () => ipcRenderer.removeListener('browser-windows-changed', handler);
+  },
+  onPopupOpened: (callback) => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('popup-opened', handler);
+    return () => ipcRenderer.removeListener('popup-opened', handler);
+  },
+  onJsDialogEvent: (callback) => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('js-dialog-event', handler);
+    return () => ipcRenderer.removeListener('js-dialog-event', handler);
+  },
+
   // Downloads management
   onDownloadStarted: (callback) => {
     const handler = (_event, data) => callback(data);

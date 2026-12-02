@@ -1,4 +1,169 @@
-// General-purpose browser observation, interaction, media, and scraping helpers for Electron <webview>
+// General-purpose browser observation, interaction, dialog, media, and scraping helpers
+// Works uniformly across Electron <webview> elements and remote BrowserWindow/WebContents targets.
+
+const INTERACTIVE_SELECTOR = [
+  'a[href]',
+  'button',
+  'input',
+  'textarea',
+  'select',
+  'summary',
+  '[role="button"]',
+  '[role="link"]',
+  '[role="menuitem"]',
+  '[role="option"]',
+  '[role="tab"]',
+  '[role="checkbox"]',
+  '[role="radio"]',
+  '[role="switch"]',
+  '[contenteditable="true"]',
+  'video'
+].join(', ');
+
+const DOM_HELPERS_SCRIPT = `
+  const normalize = (value, max = 140) => String(value || '').replace(/\\s+/g, ' ').trim().slice(0, max);
+
+  const installDialogBridge = () => {
+    if (window.__nexusDialogBridgeInstalled) return;
+    window.__nexusDialogBridgeInstalled = true;
+    window.__nexusDialogHistory = window.__nexusDialogHistory || [];
+    window.__nexusDialogPolicy = window.__nexusDialogPolicy || null;
+
+    const recordDialog = (entry) => {
+      window.__nexusDialogHistory.push({ ...entry, timestamp: Date.now() });
+      if (window.__nexusDialogHistory.length > 10) {
+        window.__nexusDialogHistory = window.__nexusDialogHistory.slice(-10);
+      }
+    };
+
+    const nativeAlert = window.alert ? window.alert.bind(window) : null;
+    const nativeConfirm = window.confirm ? window.confirm.bind(window) : null;
+    const nativePrompt = window.prompt ? window.prompt.bind(window) : null;
+    window.__nexusNativeDialogs = { alert: nativeAlert, confirm: nativeConfirm, prompt: nativePrompt };
+
+    window.alert = (message) => {
+      const msg = normalize(message, 300);
+      recordDialog({ type: 'alert', message: msg, outcome: 'accepted', handled: true });
+    };
+
+    window.confirm = (message) => {
+      const msg = normalize(message, 300);
+      const policy = window.__nexusDialogPolicy;
+      if (policy && (policy.decision === 'accept' || policy.decision === 'dismiss')) {
+        window.__nexusDialogPolicy = null;
+        const accepted = policy.decision === 'accept';
+        recordDialog({ type: 'confirm', message: msg, outcome: accepted ? 'accepted' : 'dismissed', handled: true });
+        return accepted;
+      }
+      recordDialog({ type: 'confirm', message: msg, outcome: 'dismissed (auto-safe)', handled: false });
+      return false;
+    };
+
+    window.prompt = (message, defaultText = '') => {
+      const msg = normalize(message, 300);
+      const def = normalize(defaultText, 120);
+      const policy = window.__nexusDialogPolicy;
+      if (policy && (policy.decision === 'accept' || policy.decision === 'dismiss')) {
+        window.__nexusDialogPolicy = null;
+        const value = policy.decision === 'accept' ? String(policy.promptText ?? defaultText ?? '') : null;
+        recordDialog({
+          type: 'prompt',
+          message: msg,
+          defaultText: def,
+          outcome: policy.decision === 'accept' ? 'accepted' : 'dismissed',
+          handled: true
+        });
+        return value;
+      }
+      recordDialog({ type: 'prompt', message: msg, defaultText: def, outcome: 'dismissed (auto-safe)', handled: false });
+      return null;
+    };
+  };
+
+  const collectRoots = (startRoot = document, visited = new Set()) => {
+    const roots = [];
+    const walk = (root) => {
+      if (!root || visited.has(root)) return;
+      visited.add(root);
+      roots.push(root);
+      let allEls = [];
+      try {
+        allEls = root.querySelectorAll('*');
+      } catch {
+        return;
+      }
+      for (const el of allEls) {
+        if (el.shadowRoot) {
+          walk(el.shadowRoot);
+        }
+        if (el.tagName === 'IFRAME') {
+          try {
+            if (el.contentDocument) walk(el.contentDocument);
+          } catch {}
+        }
+      }
+    };
+    walk(startRoot);
+    return roots;
+  };
+
+  const querySelectorAllDeep = (selector, roots = collectRoots()) => {
+    const results = [];
+    const seen = new Set();
+    for (const root of roots) {
+      let matches = [];
+      try {
+        matches = root.querySelectorAll(selector);
+      } catch {
+        continue;
+      }
+      for (const el of matches) {
+        if (!seen.has(el)) {
+          seen.add(el);
+          results.push(el);
+        }
+      }
+    }
+    return results;
+  };
+
+  const querySelectorDeep = (selector, roots = collectRoots()) => {
+    for (const root of roots) {
+      try {
+        const match = root.querySelector(selector);
+        if (match) return match;
+      } catch {}
+    }
+    return null;
+  };
+
+  const isVisible = (el) => {
+    if (!el || !el.isConnected) return false;
+    const win = el.ownerDocument?.defaultView || window;
+    const style = win.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+    if (el.closest && el.closest('[aria-hidden="true"], [inert]')) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+`;
+
+async function runPageScript(target, script) {
+  if (!target) {
+    throw new Error('No browser page target available.');
+  }
+  if (typeof target.executeJavaScript === 'function') {
+    return target.executeJavaScript(script, true);
+  }
+  if (Number.isInteger(target.webContentsId) && window.electronAPI?.executeInWebContents) {
+    const res = await window.electronAPI.executeInWebContents(target.webContentsId, script);
+    if (!res?.success) {
+      throw new Error(res?.error || 'Failed to run script in target browser page.');
+    }
+    return res.result;
+  }
+  throw new Error('Target browser page does not support script execution.');
+}
 
 export function isAbortedNavigation(error) {
   return error?.errno === -3 ||
@@ -70,51 +235,124 @@ export async function settleAfterInteraction(webview, maxWaitMs = 4500) {
   }
 }
 
-export async function observeWebview(webview) {
-  if (!webview || typeof webview.executeJavaScript !== 'function') {
+export async function setDialogPolicy(target, { decision = 'accept', promptText = '' } = {}) {
+  if (Number.isInteger(target?.webContentsId) && window.electronAPI?.setUnloadPolicy) {
+    await window.electronAPI.setUnloadPolicy(target.webContentsId, decision === 'accept').catch(() => {});
+  } else if (typeof target?.getWebContentsId === 'function' && window.electronAPI?.setUnloadPolicy) {
+    try {
+      await window.electronAPI.setUnloadPolicy(target.getWebContentsId(), decision === 'accept');
+    } catch {}
+  }
+
+  return runPageScript(target, `(() => {
+    ${DOM_HELPERS_SCRIPT}
+    installDialogBridge();
+    window.__nexusDialogPolicy = {
+      decision: ${JSON.stringify(decision === 'dismiss' ? 'dismiss' : 'accept')},
+      promptText: ${JSON.stringify(String(promptText ?? ''))}
+    };
+    return {
+      ok: true,
+      policy: window.__nexusDialogPolicy,
+      recentDialogs: (window.__nexusDialogHistory || []).slice(-3)
+    };
+  })()`);
+}
+
+export async function observeWebview(target, { maxElements = 60, textLimit = 2800 } = {}) {
+  if (!target || (typeof target.executeJavaScript !== 'function' && !Number.isInteger(target.webContentsId))) {
     return null;
   }
 
-  return webview.executeJavaScript(`(() => {
-    const isVisible = (el) => {
-      if (!el) return false;
-      const style = window.getComputedStyle(el);
-      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+  return runPageScript(target, `(() => {
+    ${DOM_HELPERS_SCRIPT}
+    installDialogBridge();
+
+    const roots = collectRoots(document);
+    const maxElems = ${Math.max(5, Math.min(Number(maxElements) || 60, 80))};
+    const maxText = ${Math.max(300, Math.min(Number(textLimit) || 2800, 4000))};
+
+    for (const el of querySelectorAllDeep('[data-nexus-agent-id]', roots)) {
+      el.removeAttribute('data-nexus-agent-id');
+    }
+
+    const explicitDialogs = querySelectorAllDeep(
+      'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]',
+      roots
+    ).filter(isVisible);
+
+    const heuristicDialogs = [];
+    const dialogRegex = /(modal|dialog|popup|overlay|drawer|sheet|lightbox)/i;
+    for (const el of querySelectorAllDeep('div, section, aside', roots)) {
+      if (explicitDialogs.some(d => d === el || d.contains(el) || el.contains(d))) continue;
+      if (!isVisible(el)) continue;
+      const win = el.ownerDocument?.defaultView || window;
+      const style = win.getComputedStyle(el);
+      const z = Number.parseInt(style.zIndex, 10);
+      const isLayered = style.position === 'fixed' || (style.position === 'absolute' && Number.isFinite(z) && z >= 50);
+      if (!isLayered) continue;
+      const ident = (typeof el.className === 'string' ? el.className : '') + ' ' + (el.id || '');
+      if (!dialogRegex.test(ident) && !(Number.isFinite(z) && z >= 1000)) continue;
       const rect = el.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0;
-    };
+      if (rect.width < 120 || rect.height < 60) continue;
+      const hasInteractive = Boolean(el.querySelector('button, a[href], input, textarea, select, [role="button"]'));
+      if (!hasInteractive) continue;
+      heuristicDialogs.push(el);
+    }
 
-    const normalize = (value, max = 140) => String(value || '').replace(/\\s+/g, ' ').trim().slice(0, max);
-
-    document.querySelectorAll('[data-nexus-agent-id]').forEach(el => el.removeAttribute('data-nexus-agent-id'));
-
-    const candidates = Array.from(document.querySelectorAll(
-      'a[href], button, input, textarea, select, [role="button"], [role="link"], [contenteditable="true"], video'
-    ));
+    const dialogContainers = [...explicitDialogs, ...heuristicDialogs].slice(0, 5);
+    const dialogs = dialogContainers.map(d => {
+      const labelId = d.getAttribute('aria-labelledby');
+      const labelledEl = labelId ? d.ownerDocument.getElementById(labelId) : null;
+      const heading = d.querySelector('h1, h2, h3, [role="heading"]');
+      const label = normalize(
+        d.getAttribute('aria-label') || labelledEl?.innerText || heading?.innerText || '',
+        80
+      );
+      return {
+        role: d.getAttribute('role') || (d.tagName.toLowerCase() === 'dialog' ? 'dialog' : 'overlay'),
+        isModal: d.getAttribute('aria-modal') === 'true' || d.tagName.toLowerCase() === 'dialog',
+        ...(label ? { label } : {}),
+        textExcerpt: normalize(d.innerText || d.textContent || '', 240)
+      };
+    });
 
     const interactiveElements = [];
+    const seenEls = new Set();
     let idx = 0;
-    for (const el of candidates) {
-      if (!isVisible(el)) continue;
-      if (interactiveElements.length >= 60) break;
+
+    const pushCandidate = (el, inDialog) => {
+      if (!el || seenEls.has(el)) return false;
+      if (interactiveElements.length >= maxElems) return false;
+      if (!isVisible(el)) return false;
 
       const rect = el.getBoundingClientRect();
-      const inViewport = rect.bottom >= -150 && rect.top <= window.innerHeight + 400;
-      if (!inViewport && interactiveElements.length >= 25) continue;
+      const win = el.ownerDocument?.defaultView || window;
+      const inViewport = rect.bottom >= -150 && rect.top <= win.innerHeight + 400;
+      if (!inDialog && !inViewport && interactiveElements.length >= Math.min(25, maxElems)) {
+        return false;
+      }
 
       const tag = el.tagName.toLowerCase();
       const type = el.getAttribute('type') || '';
       const role = el.getAttribute('role') || '';
-      const text = normalize(el.innerText || el.textContent || el.value || '');
+      const isPassword = tag === 'input' && type.toLowerCase() === 'password';
+      const text = normalize(el.innerText || el.textContent || (!isPassword ? el.value : '') || '');
       const placeholder = normalize(el.getAttribute('placeholder') || '');
       const ariaLabel = normalize(el.getAttribute('aria-label') || el.getAttribute('title') || '');
       const name = normalize(el.getAttribute('name') || el.id || '', 60);
       const href = tag === 'a' ? normalize(el.href, 180) : '';
+      const disabled = Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true');
+      const focused = (el.ownerDocument?.activeElement === el);
+      const lowerType = type.toLowerCase();
+      const isCheckable = tag === 'input' && (lowerType === 'checkbox' || lowerType === 'radio');
+      const checked = isCheckable ? Boolean(el.checked) : undefined;
 
       if (!text && !placeholder && !ariaLabel && !name && tag !== 'input' && tag !== 'textarea' && tag !== 'video') {
-        continue;
+        return false;
       }
 
+      seenEls.add(el);
       el.setAttribute('data-nexus-agent-id', String(idx));
       interactiveElements.push({
         index: idx,
@@ -125,12 +363,30 @@ export async function observeWebview(webview) {
         ...(placeholder ? { placeholder } : {}),
         ...(ariaLabel ? { ariaLabel } : {}),
         ...(name ? { name } : {}),
-        ...(href ? { href } : {})
+        ...(href ? { href } : {}),
+        ...(disabled ? { disabled: true } : {}),
+        ...(focused ? { focused: true } : {}),
+        ...(isCheckable ? { checked } : {}),
+        ...(inDialog ? { inDialog: true } : {})
       });
       idx += 1;
+      return true;
+    };
+
+    const selector = ${JSON.stringify(INTERACTIVE_SELECTOR)};
+    for (const dialogEl of dialogContainers) {
+      const dialogRoots = collectRoots(dialogEl);
+      for (const el of querySelectorAllDeep(selector, dialogRoots)) {
+        if (interactiveElements.length >= maxElems) break;
+        pushCandidate(el, true);
+      }
+    }
+    for (const el of querySelectorAllDeep(selector, roots)) {
+      if (interactiveElements.length >= maxElems) break;
+      pushCandidate(el, dialogContainers.some(d => d.contains(el)));
     }
 
-    const headings = Array.from(document.querySelectorAll('h1, h2, h3'))
+    const headings = querySelectorAllDeep('h1, h2, h3', roots)
       .filter(isVisible)
       .slice(0, 15)
       .map(h => ({ level: h.tagName.toLowerCase(), text: normalize(h.innerText, 120) }))
@@ -140,11 +396,11 @@ export async function observeWebview(webview) {
     if (bodyClone) {
       bodyClone.querySelectorAll('script, style, noscript, svg').forEach(node => node.remove());
     }
-    const textExcerpt = normalize(bodyClone ? bodyClone.innerText : '', 2800);
+    const textExcerpt = normalize(bodyClone ? bodyClone.innerText : '', maxText);
 
     const metaDesc = document.querySelector('meta[name="description"], meta[property="og:description"]')?.getAttribute('content') || '';
 
-    const media = Array.from(document.querySelectorAll('video, audio')).slice(0, 5).map(m => ({
+    const media = querySelectorAllDeep('video, audio', roots).slice(0, 5).map(m => ({
       tag: m.tagName.toLowerCase(),
       paused: m.paused,
       ended: m.ended,
@@ -152,6 +408,8 @@ export async function observeWebview(webview) {
       currentTime: Math.round(m.currentTime || 0),
       duration: Number.isFinite(m.duration) ? Math.round(m.duration) : null
     }));
+
+    const jsDialogs = (window.__nexusDialogHistory || []).slice(-5);
 
     return {
       url: location.href,
@@ -161,126 +419,171 @@ export async function observeWebview(webview) {
       tablesCount: document.querySelectorAll('table').length,
       linksCount: document.querySelectorAll('a[href]').length,
       media,
+      dialogs,
+      jsDialogs,
       interactiveElements,
       textExcerpt
     };
-  })()`, true);
+  })()`);
 }
 
-export async function clickInWebview(webview, { elementIndex, selector, textMatch }) {
-  const result = await webview.executeJavaScript(`(() => {
+export async function clickInWebview(target, { elementIndex, selector, textMatch }) {
+  const result = await runPageScript(target, `(() => {
+    ${DOM_HELPERS_SCRIPT}
+    installDialogBridge();
+    const roots = collectRoots(document);
     const idx = ${Number.isInteger(elementIndex) ? elementIndex : 'null'};
     const selector = ${JSON.stringify(selector || '')};
     const textMatch = ${JSON.stringify((textMatch || '').toLowerCase())};
+    const beforeUrl = location.href;
+    const beforeDialogs = (window.__nexusDialogHistory || []).length;
 
-    let target = null;
+    let el = null;
     if (idx !== null) {
-      target = document.querySelector('[data-nexus-agent-id="' + idx + '"]');
+      el = querySelectorDeep('[data-nexus-agent-id="' + idx + '"]', roots);
     }
-    if (!target && selector) {
+    if (!el && selector) {
       try {
-        target = document.querySelector(selector);
+        el = querySelectorDeep(selector, roots);
       } catch {
         return { ok: false, error: 'Invalid CSS selector.' };
       }
     }
-    if (!target && textMatch) {
-      const els = Array.from(document.querySelectorAll('a, button, [role="button"], [role="link"], input[type="submit"]'));
-      target = els.find(el => (el.innerText || el.value || el.getAttribute('aria-label') || '').toLowerCase().includes(textMatch));
+    if (!el && textMatch) {
+      const els = querySelectorAllDeep('a, button, [role="button"], [role="link"], [role="menuitem"], [role="tab"], input[type="submit"]', roots);
+      el = els.find(item => isVisible(item) && (item.innerText || item.value || item.getAttribute('aria-label') || '').toLowerCase().includes(textMatch));
     }
 
-    if (!target) {
-      return { ok: false, error: 'Target element was not found on the page.' };
+    if (!el) {
+      return {
+        ok: false,
+        error: idx !== null
+          ? 'Target element [id=' + idx + '] was not found or became stale.'
+          : 'Target element was not found on the page.'
+      };
     }
 
-    target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
-    if (typeof target.focus === 'function') target.focus();
-    const label = (target.innerText || target.getAttribute('aria-label') || target.getAttribute('placeholder') || target.tagName).trim().slice(0, 100);
-    const href = target.tagName.toLowerCase() === 'a' ? target.href : '';
+    if (el.disabled === true || el.getAttribute('aria-disabled') === 'true') {
+      return { ok: false, error: 'Target element is disabled and cannot be clicked.' };
+    }
 
-    target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true }));
-    target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-    target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
-    target.click();
+    el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+    if (typeof el.focus === 'function') el.focus();
+    const label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.tagName).trim().slice(0, 100);
+    const href = el.tagName.toLowerCase() === 'a' ? el.href : '';
 
-    return { ok: true, label, href };
-  })()`, true);
+    el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true }));
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    el.click();
+
+    const newDialogs = (window.__nexusDialogHistory || []).slice(beforeDialogs);
+    return {
+      ok: true,
+      label,
+      href,
+      urlChanged: location.href !== beforeUrl,
+      triggeredDialogs: newDialogs
+    };
+  })()`);
 
   if (!result?.ok) {
     throw new Error(result?.error || 'Failed to click element.');
   }
-  await settleAfterInteraction(webview);
+  if (typeof target?.executeJavaScript === 'function') {
+    await settleAfterInteraction(target);
+  } else {
+    await new Promise(resolve => window.setTimeout(resolve, 350));
+  }
   return result;
 }
 
-export async function typeInWebview(webview, { elementIndex, selector, text, submit, clear }) {
-  const result = await webview.executeJavaScript(`(() => {
+export async function typeInWebview(target, { elementIndex, selector, text, submit, clear }) {
+  const result = await runPageScript(target, `(() => {
+    ${DOM_HELPERS_SCRIPT}
+    installDialogBridge();
+    const roots = collectRoots(document);
     const idx = ${Number.isInteger(elementIndex) ? elementIndex : 'null'};
     const selector = ${JSON.stringify(selector || '')};
     const text = ${JSON.stringify(text || '')};
     const shouldClear = ${Boolean(clear)};
     const shouldSubmit = ${Boolean(submit)};
 
-    let target = null;
+    let el = null;
     if (idx !== null) {
-      target = document.querySelector('[data-nexus-agent-id="' + idx + '"]');
+      el = querySelectorDeep('[data-nexus-agent-id="' + idx + '"]', roots);
     }
-    if (!target && selector) {
+    if (!el && selector) {
       try {
-        target = document.querySelector(selector);
+        el = querySelectorDeep(selector, roots);
       } catch {
         return { ok: false, error: 'Invalid CSS selector.' };
       }
     }
-    if (!target) {
-      target = document.querySelector('input[type="search"], input[name="search_query"], input[name="q"], input[type="text"], textarea');
+    if (!el && idx === null && !selector) {
+      el = querySelectorDeep('input[type="search"], input[type="text"], textarea, [contenteditable="true"]', roots);
     }
-    if (!target) {
-      return { ok: false, error: 'Input element was not found on the page.' };
+    if (!el) {
+      return {
+        ok: false,
+        error: idx !== null
+          ? 'Input element [id=' + idx + '] was not found or became stale.'
+          : 'Input element was not found on the page.'
+      };
     }
 
-    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    target.focus();
+    if (el.disabled === true || el.readOnly === true || el.getAttribute('aria-disabled') === 'true') {
+      return { ok: false, error: 'Target input element is disabled or read-only.' };
+    }
 
-    if (target.isContentEditable) {
-      target.textContent = shouldClear ? text : (target.textContent || '') + text;
-      target.dispatchEvent(new InputEvent('input', { bubbles: true, data: text }));
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.focus();
+
+    if (el.isContentEditable) {
+      el.textContent = shouldClear ? text : (el.textContent || '') + text;
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text }));
     } else {
-      const nextVal = shouldClear ? text : String(target.value || '') + text;
-      const proto = target.tagName === 'TEXTAREA'
-        ? window.HTMLTextAreaElement.prototype
-        : window.HTMLInputElement.prototype;
+      const nextVal = shouldClear ? text : String(el.value || '') + text;
+      const win = el.ownerDocument?.defaultView || window;
+      const proto = el.tagName === 'TEXTAREA'
+        ? win.HTMLTextAreaElement.prototype
+        : win.HTMLInputElement.prototype;
       const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-      if (setter) setter.call(target, nextVal);
-      else target.value = nextVal;
+      if (setter) setter.call(el, nextVal);
+      else el.value = nextVal;
 
-      target.dispatchEvent(new Event('input', { bubbles: true }));
-      target.dispatchEvent(new Event('change', { bubbles: true }));
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
     }
 
     if (shouldSubmit) {
-      target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-      target.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-      target.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-      if (target.form && typeof target.form.requestSubmit === 'function') {
-        target.form.requestSubmit();
-      } else if (target.form && typeof target.form.submit === 'function') {
-        target.form.submit();
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      el.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+      if (el.form && typeof el.form.requestSubmit === 'function') {
+        el.form.requestSubmit();
+      } else if (el.form && typeof el.form.submit === 'function') {
+        el.form.submit();
       }
     }
 
-    return { ok: true, tag: target.tagName.toLowerCase(), submitted: shouldSubmit };
-  })()`, true);
+    const isPassword = el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'password';
+    return { ok: true, tag: el.tagName.toLowerCase(), submitted: shouldSubmit, isPassword };
+  })()`);
 
   if (!result?.ok) {
     throw new Error(result?.error || 'Failed to type into element.');
   }
-  await settleAfterInteraction(webview);
+  if (typeof target?.executeJavaScript === 'function') {
+    await settleAfterInteraction(target);
+  } else {
+    await new Promise(resolve => window.setTimeout(resolve, 350));
+  }
   return result;
 }
 
-export async function scrollWebview(webview, { direction = 'down', amount = 650 }) {
-  return webview.executeJavaScript(`(() => {
+export async function scrollWebview(target, { direction = 'down', amount = 650 }) {
+  return runPageScript(target, `(() => {
     const dir = ${JSON.stringify(direction)};
     const amt = ${Number(amount) || 650};
     if (dir === 'top') window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -291,11 +594,11 @@ export async function scrollWebview(webview, { direction = 'down', amount = 650 
       scrollY: Math.round(window.scrollY),
       scrollHeight: Math.round(document.documentElement.scrollHeight)
     };
-  })()`, true);
+  })()`);
 }
 
-export async function playMediaInWebview(webview, { selector = '' } = {}) {
-  const result = await webview.executeJavaScript(`(async () => {
+export async function playMediaInWebview(target, { selector = '' } = {}) {
+  const result = await runPageScript(target, `(async () => {
     const selector = ${JSON.stringify(selector || '')};
     let media = null;
     if (selector) {
@@ -303,14 +606,14 @@ export async function playMediaInWebview(webview, { selector = '' } = {}) {
     }
     if (!media) {
       for (let attempt = 0; attempt < 15; attempt += 1) {
-        media = document.querySelector('video.html5-main-video, video, audio');
+        media = document.querySelector('video, audio');
         if (media) break;
         await new Promise(resolve => setTimeout(resolve, 350));
       }
     }
 
     if (!media) {
-      const fallbackPlay = document.querySelector('.ytp-play-button, button[aria-label*="Play" i], [data-testid*="play" i]');
+      const fallbackPlay = document.querySelector('button[aria-label*="Play" i], [data-testid*="play" i]');
       if (fallbackPlay) {
         fallbackPlay.click();
         return { playing: true, note: 'Clicked page play control.', title: document.title };
@@ -320,12 +623,8 @@ export async function playMediaInWebview(webview, { selector = '' } = {}) {
 
     media.muted = false;
     media.volume = 1;
-    const ytPlayer = document.querySelector('#movie_player');
-    if (media.paused && typeof ytPlayer?.playVideo === 'function') {
-      ytPlayer.playVideo();
-    }
     if (media.paused) {
-      const playBtn = document.querySelector('.ytp-large-play-button, button.ytp-play-button, button[aria-label*="Play" i]');
+      const playBtn = document.querySelector('button[aria-label*="Play" i]');
       if (playBtn) playBtn.click();
     }
     if (media.paused && typeof media.play === 'function') {
@@ -348,7 +647,7 @@ export async function playMediaInWebview(webview, { selector = '' } = {}) {
       title: document.title,
       reason: started ? '' : 'Media player was found, but playback did not start automatically.'
     };
-  })()`, true);
+  })()`);
 
   if (!result?.playing) {
     throw new Error(result?.reason || 'Media playback could not be verified.');
@@ -425,8 +724,8 @@ function formatScrapeMarkdown(data) {
   return lines.join('\n').trim();
 }
 
-export async function scrapeWebview(webview, { mode = 'all', format = 'json', selector = '' } = {}) {
-  const raw = await webview.executeJavaScript(`(() => {
+export async function scrapeWebview(target, { mode = 'all', format = 'json', selector = '' } = {}) {
+  const raw = await runPageScript(target, `(() => {
     const mode = ${JSON.stringify(mode)};
     const selector = ${JSON.stringify(selector || '')};
     const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
@@ -505,7 +804,7 @@ export async function scrapeWebview(webview, { mode = 'all', format = 'json', se
     }
 
     return result;
-  })()`, true);
+  })()`);
 
   const formatted = format === 'csv'
     ? formatScrapeCsv(raw, mode)

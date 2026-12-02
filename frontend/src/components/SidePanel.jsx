@@ -43,6 +43,7 @@ export default function SidePanel() {
   const abortRef = useRef(null);
   const cancelledRef = useRef(false);
   const pausedGoalRef = useRef(null);
+  const taskIdRef = useRef(null);
   const historyRef = useRef([]);
   const logsEndRef = useRef(null);
 
@@ -93,6 +94,7 @@ export default function SidePanel() {
   const handleClear = () => {
     if (isRunning) handleStop();
     pausedGoalRef.current = null;
+    taskIdRef.current = null;
     historyRef.current = [];
     setLogs([
       {
@@ -140,8 +142,53 @@ export default function SidePanel() {
       : userMsg;
     if (!pausedGoalRef.current) {
       historyRef.current = [];
+      taskIdRef.current = typeof crypto?.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    } else if (!taskIdRef.current) {
+      taskIdRef.current = typeof crypto?.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     }
+    const taskId = taskIdRef.current;
     pausedGoalRef.current = null;
+
+    const toHistoryAction = (rawAction, isPassword = false) => {
+      if (!rawAction || typeof rawAction !== 'object') return rawAction;
+      const { thought: _thought, ...rest } = rawAction;
+      if (isPassword && rest.type === 'type') {
+        return { ...rest, text: '[REDACTED]' };
+      }
+      return rest;
+    };
+
+    const classifyActionError = (message) => {
+      const msg = String(message || 'Action failed.');
+      if (/loading timeout|did not become ready|did not finish/i.test(msg)) return `[loading_timeout] ${msg}`;
+      if (/stale/i.test(msg)) return `[stale_element] ${msg}`;
+      if (/not found/i.test(msg)) return `[missing_element] ${msg}`;
+      if (/disabled|read-only/i.test(msg)) return `[disabled_element] ${msg}`;
+      if (/inaccessible|closed|failed to load|no web page/i.test(msg)) return `[inaccessible_page] ${msg}`;
+      return msg;
+    };
+
+    const getActionSignature = (act) => {
+      if (!act || typeof act !== 'object') return '';
+      return JSON.stringify({
+        type: act.type,
+        tabId: act.tabId || '',
+        windowId: act.windowId || '',
+        elementIndex: act.elementIndex ?? '',
+        selector: act.selector || '',
+        textMatch: act.textMatch || '',
+        url: act.url || '',
+        operation: act.operation || '',
+        decision: act.decision || ''
+      });
+    };
+
+    let consecutiveFailures = 0;
+    let lastFailedSignature = '';
 
     cancelledRef.current = false;
     setIsRunning(true);
@@ -151,14 +198,25 @@ export default function SidePanel() {
         if (cancelledRef.current) break;
 
         setCurrentStep('observe');
-        const observation = await observeBrowserState();
+        let observation = await observeBrowserState();
+        if (observation?.activeTab?.isLoading && !cancelledRef.current) {
+          await new Promise(resolve => window.setTimeout(resolve, 450));
+          observation = await observeBrowserState();
+        }
         const obsUrl = observation?.activeTab?.url || 'about:blank';
         const elemCount = observation?.dom?.interactiveElements?.length ?? 0;
+        const tabCount = observation?.tabs?.length ?? 1;
+        const winCount = observation?.windows?.length ?? 1;
+        const dialogCount = (observation?.dom?.dialogs?.length ?? 0) + (observation?.dom?.jsDialogs?.length ?? 0);
 
-        if (step === 1) {
+        if (step === 1 || dialogCount > 0 || (observation?.recentPopups?.length ?? 0) > 0) {
+          const extras = [];
+          if (tabCount > 1) extras.push(`${tabCount} tabs`);
+          if (winCount > 1) extras.push(`${winCount} windows`);
+          if (dialogCount > 0) extras.push(`${dialogCount} dialog(s)`);
           appendLog({
             type: 'agent',
-            message: `[Observe] ${observation?.activeTab?.title || 'New Tab'} (${obsUrl}) • ${elemCount} interactive elements`
+            message: `[Observe] ${observation?.activeTab?.title || 'New Tab'} (${obsUrl}) • ${elemCount} interactive elements${extras.length ? ` • ${extras.join(', ')}` : ''}`
           });
         }
 
@@ -170,6 +228,7 @@ export default function SidePanel() {
 
         const { action, text: aiText } = await api.askAgent(
           {
+            taskId,
             goal,
             step,
             maxSteps: MAX_AGENT_STEPS,
@@ -188,6 +247,7 @@ export default function SidePanel() {
             message: action?.answer || aiText || 'Task complete.'
           });
           historyRef.current = [];
+          taskIdRef.current = null;
           break;
         }
 
@@ -196,6 +256,15 @@ export default function SidePanel() {
           appendLog({
             type: 'pause',
             message: `[Paused • ${action.reason || 'confirmation'}] ${action.message}`
+          });
+          break;
+        }
+
+        const actionSig = getActionSignature(action);
+        if (actionSig && actionSig === lastFailedSignature) {
+          appendLog({
+            type: 'error',
+            message: `[Stopped] Agent attempted the same failing ${action.type} action consecutively. Re-observing or manual guidance required.`
           });
           break;
         }
@@ -212,22 +281,33 @@ export default function SidePanel() {
         try {
           result = await executeAgentAction(action);
         } catch (actionErr) {
-          const errMsg = actionErr?.message || 'Action failed.';
+          consecutiveFailures += 1;
+          lastFailedSignature = actionSig;
+          const errMsg = classifyActionError(actionErr?.message || 'Action failed.');
           historyRef.current = [
             ...historyRef.current.slice(-9),
-            { step, action, error: errMsg }
+            { step, action: toHistoryAction(action), error: errMsg }
           ];
           appendLog({
             type: 'error',
-            message: `[Step ${step} • Retry] ${errMsg}`
+            message: `[Step ${step} • Retry ${consecutiveFailures}/3] ${errMsg}`
           });
+          if (consecutiveFailures >= 3) {
+            appendLog({
+              type: 'error',
+              message: '[Stopped] Reached bounded retry limit (3 consecutive failures). Send a follow-up to continue.'
+            });
+            break;
+          }
           continue;
         }
 
+        consecutiveFailures = 0;
+        lastFailedSignature = '';
         setCurrentStep('verify');
         historyRef.current = [
           ...historyRef.current.slice(-9),
-          { step, action, result: result.summary }
+          { step, action: toHistoryAction(action, Boolean(result?.isPassword)), result: result.summary }
         ];
 
         appendLog({

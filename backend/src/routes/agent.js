@@ -1,4 +1,12 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
+import {
+  extractUsageMetadata,
+  serializeHistory,
+  serializeObservation
+} from '../utils/agentSerialization.js';
+
+export { extractUsageMetadata, serializeHistory, serializeObservation };
 
 const router = Router();
 const PRIMARY_MODEL = 'gemini-3.8-flash';
@@ -16,9 +24,22 @@ const allowedOrigins = new Set([
 const ALLOWED_ENGINES = new Set(['google', 'duckduckgo', 'bing', 'ecosia']);
 const ALLOWED_SCROLL_DIRECTIONS = new Set(['down', 'up', 'top', 'bottom']);
 const ALLOWED_TAB_OPERATIONS = new Set(['new', 'close', 'switch', 'back', 'forward', 'reload']);
+const ALLOWED_WINDOW_OPERATIONS = new Set(['focus', 'close']);
+const ALLOWED_DIALOG_DECISIONS = new Set(['accept', 'dismiss']);
 const ALLOWED_SCRAPE_MODES = new Set(['all', 'summary', 'tables', 'links', 'headings', 'text']);
 const ALLOWED_SCRAPE_FORMATS = new Set(['json', 'csv', 'markdown']);
 const ALLOWED_PAUSE_REASONS = new Set(['sensitive', 'auth', 'captcha', 'clarification']);
+
+function parseTargetScope(rawAction) {
+  const tabId = trimString(rawAction?.tabId, 100);
+  const windowId = Number.isInteger(rawAction?.windowId) && rawAction.windowId > 0
+    ? rawAction.windowId
+    : undefined;
+  return {
+    ...(tabId ? { tabId } : {}),
+    ...(windowId !== undefined ? { windowId } : {})
+  };
+}
 
 function requestInteraction(apiKey, model, input, timeoutMs) {
   return fetch(INTERACTIONS_URL, {
@@ -147,6 +168,7 @@ export function validateAgentAction(rawAction) {
           ...(hasIndex ? { elementIndex: rawAction.elementIndex } : {}),
           ...(selector ? { selector } : {}),
           ...(textMatch ? { textMatch } : {}),
+          ...parseTargetScope(rawAction),
           thought
         }
       };
@@ -169,6 +191,7 @@ export function validateAgentAction(rawAction) {
           text: rawAction.text,
           submit: Boolean(rawAction.submit),
           clear: rawAction.clear !== false,
+          ...parseTargetScope(rawAction),
           thought
         }
       };
@@ -186,6 +209,7 @@ export function validateAgentAction(rawAction) {
           type: 'scroll',
           direction,
           amount,
+          ...parseTargetScope(rawAction),
           thought
         }
       };
@@ -224,6 +248,41 @@ export function validateAgentAction(rawAction) {
       };
     }
 
+    case 'window': {
+      if (!ALLOWED_WINDOW_OPERATIONS.has(rawAction.operation)) {
+        return { error: 'The agent requested an unsupported window operation.' };
+      }
+      if (!Number.isInteger(rawAction.windowId) || rawAction.windowId <= 0) {
+        return { error: 'A valid numeric windowId is required for window operations.' };
+      }
+      return {
+        action: {
+          type: 'window',
+          operation: rawAction.operation,
+          windowId: rawAction.windowId,
+          thought
+        }
+      };
+    }
+
+    case 'dialog': {
+      if (!ALLOWED_DIALOG_DECISIONS.has(rawAction.decision)) {
+        return { error: 'Dialog decision must be "accept" or "dismiss".' };
+      }
+      const promptText = typeof rawAction.promptText === 'string'
+        ? rawAction.promptText.slice(0, 500)
+        : undefined;
+      return {
+        action: {
+          type: 'dialog',
+          decision: rawAction.decision,
+          ...(promptText !== undefined ? { promptText } : {}),
+          ...parseTargetScope(rawAction),
+          thought
+        }
+      };
+    }
+
     case 'scrape': {
       const mode = ALLOWED_SCRAPE_MODES.has(rawAction.mode) ? rawAction.mode : 'all';
       const format = ALLOWED_SCRAPE_FORMATS.has(rawAction.format) ? rawAction.format : 'json';
@@ -234,6 +293,7 @@ export function validateAgentAction(rawAction) {
           mode,
           format,
           ...(selector ? { selector } : {}),
+          ...parseTargetScope(rawAction),
           thought
         }
       };
@@ -245,6 +305,7 @@ export function validateAgentAction(rawAction) {
         action: {
           type: 'play_media',
           ...(selector ? { selector } : {}),
+          ...parseTargetScope(rawAction),
           thought
         }
       };
@@ -285,24 +346,7 @@ export function validateAgentAction(rawAction) {
   }
 }
 
-function serializeObservation(observation, pageContext) {
-  if (observation && typeof observation === 'object') {
-    return JSON.stringify(observation).slice(0, 14000);
-  }
-  if (typeof pageContext === 'string' && pageContext.trim()) {
-    return pageContext.trim().slice(0, 2000);
-  }
-  return 'No active page observation available.';
-}
-
-function serializeHistory(history) {
-  if (!Array.isArray(history) || history.length === 0) {
-    return 'None yet.';
-  }
-  return JSON.stringify(history.slice(-10)).slice(0, 5000);
-}
-
-function buildPlannerPrompt({ goal, step, maxSteps, history, observation, pageContext }) {
+export function buildPlannerPrompt({ goal, step, maxSteps, history, observation, pageContext }) {
   return `You are the autonomous browser agent for Nexus Browser. You operate in an Observe -> Reason -> Act -> Verify loop to complete user tasks across any website and the browser itself.
 
 USER GOAL: ${goal}
@@ -322,29 +366,35 @@ SUPPORTED ACTIONS:
 2. {"type":"search_web","query":"...","engine":"google","newTab":false,"thought":"..."}
    - Run a web search using the browser's search engine ("google", "duckduckgo", "bing", or "ecosia").
 3. {"type":"click","elementIndex":0,"selector":"","textMatch":"","thought":"..."}
-   - Click a visible element from observation.dom.interactiveElements (prefer elementIndex; fallback to selector or textMatch).
+   - Click a visible element from ELEMENTS (pass its numeric [id=N] as elementIndex; optionally pass "tabId" from OTHER_TABS or "windowId" from OTHER_WINDOWS if the element is on another page/popup).
 4. {"type":"type","elementIndex":0,"selector":"","text":"...","submit":true,"clear":true,"thought":"..."}
-   - Type into an input/textarea/search box (prefer elementIndex) and optionally submit (Enter).
+   - Type into an input/textarea/search box from ELEMENTS (pass [id=N] as elementIndex; optionally pass "tabId" or "windowId") and optionally submit (Enter).
 5. {"type":"scroll","direction":"down","amount":650,"thought":"..."}
-   - Scroll "down", "up", "top", or "bottom" to reveal more content.
+   - Scroll "down", "up", "top", or "bottom" (optionally pass "tabId" or "windowId").
 6. {"type":"wait","ms":1500,"thought":"..."}
    - Wait briefly for dynamic page rendering or media loading.
 7. {"type":"tab","operation":"new","tabId":"","url":"","thought":"..."}
-   - Manage browser tabs: "new", "close", "switch" (requires tabId), "back", "forward", or "reload".
-8. {"type":"scrape","mode":"all","format":"json","selector":"","thought":"..."}
-   - Extract structured data from the active page. mode: "all"|"summary"|"tables"|"links"|"headings"|"text"; format: "json"|"csv"|"markdown".
-9. {"type":"play_media","selector":"","thought":"..."}
-   - Start/unmute media playback on the active page (HTML5 video/audio or media player play button) and verify playback state.
-10. {"type":"ask_user","reason":"sensitive","message":"...","thought":"..."}
+   - Manage browser tabs: "new", "close", "switch" (requires tabId from ACTIVE_TAB/OTHER_TABS [id=...]), "back", "forward", or "reload".
+8. {"type":"window","operation":"focus","windowId":2,"thought":"..."}
+   - Focus or close another browser/popup window ("focus" or "close", requires numeric windowId from OTHER_WINDOWS).
+9. {"type":"dialog","decision":"accept","promptText":"","thought":"..."}
+   - Pre-set response ("accept" or "dismiss", plus optional promptText) for a webpage JS confirm/prompt/beforeunload dialog (optionally pass "tabId" or "windowId"), then retry the triggering action.
+10. {"type":"scrape","mode":"all","format":"json","selector":"","thought":"..."}
+    - Extract structured data from the active or target page ("tabId"/"windowId"). mode: "all"|"summary"|"tables"|"links"|"headings"|"text"; format: "json"|"csv"|"markdown".
+11. {"type":"play_media","selector":"","thought":"..."}
+    - Start/unmute media playback on the active or target page and verify playback state.
+12. {"type":"ask_user","reason":"sensitive","message":"...","thought":"..."}
     - Pause and ask the user before login/password/OTP entry, payment/checkout, irreversible form submissions, CAPTCHA/human-verification gates, or genuinely ambiguous choices.
-11. {"type":"done","answer":"...","thought":"..."}
+13. {"type":"done","answer":"...","thought":"..."}
     - Finish and deliver the verified answer/summary (or direct answer if no browsing was needed).
 
 RULES:
-- Work autonomously step-by-step until the goal is verified complete; do not stop early after just opening a search page if the user asked for a summary, click, playback, or extraction.
-- Never repeat the exact same failing action twice; adjust strategy (e.g., use search_web, scroll, or pick another elementIndex).
+- Inspect ACTIVE_TAB, OTHER_TABS, OTHER_WINDOWS, RECENT_POPUPS, DIALOGS, and JS_DIALOGS before acting; elements marked (in-dialog) belong to active webpage modals/overlays.
+- Route actions directly via "tabId" or "windowId" (or switch tabs/focus windows) when the target element resides on another open tab or popup window.
+- Work autonomously step-by-step until the goal is verified complete; do not stop early after just opening a search page or modal.
+- Never repeat the exact same failing action twice; adjust strategy based on observation and error feedback.
 - When scraping is requested, inspect/scroll the page if needed, run "scrape" in the requested format, and then call "done" summarizing what was extracted.
-- When playing video/audio on any site (including YouTube), navigate/search, open the target video/media, call "play_media" if it is not yet playing, and verify playback before calling "done".
+- When playing video/audio, navigate/search, open the target media, call "play_media" if needed, and verify playback before calling "done".
 - Never fabricate URLs, results, or page contents you did not observe.`;
 }
 
@@ -374,6 +424,7 @@ router.post('/respond', async (req, res) => {
   const pageContext = body.pageContext;
   const observation = body.observation;
   const history = body.history;
+  const taskId = trimString(body.taskId, 100) || crypto.randomUUID();
   const step = Number.isInteger(body.step) && body.step > 0 ? Math.min(body.step, 20) : 1;
   const maxSteps = Number.isInteger(body.maxSteps) && body.maxSteps > 0
     ? Math.min(body.maxSteps, 20)
@@ -440,6 +491,14 @@ router.post('/respond', async (req, res) => {
     } catch {
       data = null;
     }
+
+    const usage = extractUsageMetadata(data);
+    console.info(
+      `[Agent Usage] taskId=${taskId} step=${step} model=${model} status=${response.status}` +
+      ` promptTokenCount=${usage?.promptTokenCount ?? 'unavailable'}` +
+      ` candidatesTokenCount=${usage?.candidatesTokenCount ?? 'unavailable'}` +
+      ` totalTokenCount=${usage?.totalTokenCount ?? 'unavailable'}`
+    );
 
     if (response.status !== 503) break;
   }

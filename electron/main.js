@@ -1,10 +1,103 @@
-const { app, BrowserWindow, ipcMain, session, globalShortcut, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, session, globalShortcut, shell, Menu, webContents } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
 let mainWindow = null;
 const openWindows = new Set();
 const profileWindows = new Map(); // profileId -> BrowserWindow
+const windowMetadata = new Map(); // windowId -> metadata
+const webviewHostMap = new Map(); // webContentsId -> { hostWindowId, openerWebContentsId, createdAt }
+const autoAllowUnloadWebContents = new Set(); // webContentsId allowed to bypass beforeunload once
+
+function broadcastToWindows(channel, payload) {
+  BrowserWindow.getAllWindows().forEach((w) => {
+    if (w && !w.isDestroyed() && w.webContents && !w.webContents.isDestroyed()) {
+      w.webContents.send(channel, payload);
+    }
+  });
+}
+
+function getBrowserWindowsSnapshot(senderWindowId = null) {
+  const allWebContents = webContents.getAllWebContents();
+  const guestsByHostWinId = new Map();
+
+  for (const wc of allWebContents) {
+    if (!wc || wc.isDestroyed() || wc.getType() !== 'webview') continue;
+    const mapped = webviewHostMap.get(wc.id);
+    const hostWc = wc.hostWebContents;
+    const hostWin = hostWc ? BrowserWindow.fromWebContents(hostWc) : null;
+    const hostWinId = hostWin?.id || mapped?.hostWindowId || null;
+    if (!hostWinId) continue;
+
+    if (!guestsByHostWinId.has(hostWinId)) {
+      guestsByHostWinId.set(hostWinId, []);
+    }
+    guestsByHostWinId.get(hostWinId).push({
+      webContentsId: wc.id,
+      url: wc.getURL() || 'about:blank',
+      title: wc.getTitle() || '',
+      isLoading: wc.isLoading()
+    });
+  }
+
+  return BrowserWindow.getAllWindows()
+    .filter((w) => w && !w.isDestroyed())
+    .map((w) => {
+      const meta = windowMetadata.get(w.id) || {};
+      const isPopup = Boolean(meta.isPopup);
+      const wc = w.webContents && !w.webContents.isDestroyed() ? w.webContents : null;
+      return {
+        windowId: w.id,
+        type: meta.type || 'main',
+        title: w.getTitle() || (isPopup ? 'Popup Window' : 'AI-Browser'),
+        url: wc ? wc.getURL() : '',
+        isFocused: w.isFocused(),
+        isVisible: w.isVisible(),
+        isCurrentWindow: senderWindowId !== null && w.id === senderWindowId,
+        isPopup,
+        openerWindowId: meta.openerWindowId ?? null,
+        isIncognito: Boolean(meta.isIncognito),
+        profileId: meta.profileId ?? null,
+        isLoading: isPopup && wc ? wc.isLoading() : false,
+        webContentsId: isPopup && wc ? wc.id : null,
+        guestWebviews: guestsByHostWinId.get(w.id) || []
+      };
+    });
+}
+
+function registerBrowserWindow(win, meta = {}) {
+  if (!win || win.isDestroyed()) return;
+  const entry = {
+    windowId: win.id,
+    type: meta.type || 'main',
+    isPopup: Boolean(meta.isPopup),
+    isIncognito: Boolean(meta.isIncognito),
+    profileId: meta.profileId ?? null,
+    profileName: meta.profileName ?? null,
+    openerWindowId: meta.openerWindowId ?? null,
+    openerWebContentsId: meta.openerWebContentsId ?? null,
+    createdAt: Date.now()
+  };
+  windowMetadata.set(win.id, entry);
+
+  const notify = () => {
+    broadcastToWindows('browser-windows-changed', { windowId: win.id });
+  };
+
+  win.on('focus', notify);
+  win.on('blur', notify);
+  win.on('page-title-updated', notify);
+  if (win.webContents && !win.webContents.isDestroyed()) {
+    win.webContents.on('did-finish-load', notify);
+    win.webContents.on('did-navigate', notify);
+  }
+  win.on('closed', () => {
+    windowMetadata.delete(win.id);
+    broadcastToWindows('browser-windows-changed', { windowId: win.id, closed: true });
+  });
+
+  notify();
+}
 
 // Active Downloads tracking: id -> DownloadItem
 const activeDownloads = new Map();
@@ -141,18 +234,104 @@ app.on('browser-window-created', (event, window) => {
   window.removeMenu();
 });
 
-// Route ALL window open requests (OAuth flows, sign-in dialogs, target="_blank" links) directly into browser tabs
+// Route link/window open requests cleanly: URL popups open as browser tabs; about:blank JS popups open as managed popup windows
 app.on('web-contents-created', (event, contents) => {
-  contents.setWindowOpenHandler(({ url }) => {
-    if (url && !url.startsWith('about:blank')) {
-      const host = contents.hostWebContents
-        || (BrowserWindow.fromWebContents(contents)?.webContents)
-        || (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null);
-      if (host && !host.isDestroyed()) {
-        host.send('open-tab-from-main', { url });
-      }
+  if (contents.getType() === 'webview') {
+    const hostWc = contents.hostWebContents;
+    const hostWin = hostWc ? BrowserWindow.fromWebContents(hostWc) : null;
+    webviewHostMap.set(contents.id, {
+      hostWindowId: hostWin?.id || null,
+      createdAt: Date.now()
+    });
+    contents.once('destroyed', () => {
+      webviewHostMap.delete(contents.id);
+      autoAllowUnloadWebContents.delete(contents.id);
+    });
+  }
+
+  contents.on('will-prevent-unload', (unloadEvent) => {
+    if (autoAllowUnloadWebContents.has(contents.id)) {
+      autoAllowUnloadWebContents.delete(contents.id);
+      unloadEvent.preventDefault();
+      return;
+    }
+    const host = contents.hostWebContents
+      || (BrowserWindow.fromWebContents(contents)?.webContents)
+      || (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null);
+    if (host && !host.isDestroyed()) {
+      host.send('js-dialog-event', {
+        webContentsId: contents.id,
+        type: 'beforeunload',
+        message: 'This page asked to confirm leaving or reloading.',
+        url: contents.getURL(),
+        blocked: true,
+        timestamp: Date.now()
+      });
+    }
+  });
+
+  contents.setWindowOpenHandler(({ url, frameName, disposition, features }) => {
+    const isPopupDisposition = disposition === 'new-window' || Boolean(features);
+    const host = contents.hostWebContents
+      || (BrowserWindow.fromWebContents(contents)?.webContents)
+      || (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null);
+
+    if ((!url || url === 'about:blank') && isPopupDisposition) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 960,
+          height: 700,
+          frame: true,
+          autoHideMenuBar: true,
+          backgroundColor: '#0f172a',
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: false,
+            webSecurity: true
+          }
+        }
+      };
+    }
+
+    if (url && !url.startsWith('about:blank') && host && !host.isDestroyed()) {
+      host.send('open-tab-from-main', {
+        url,
+        isPopup: isPopupDisposition,
+        frameName: frameName || '',
+        openerWebContentsId: contents.id
+      });
     }
     return { action: 'deny' };
+  });
+
+  contents.on('did-create-window', (childWindow, details) => {
+    openWindows.add(childWindow);
+    childWindow.setMenu(null);
+    childWindow.removeMenu();
+    const openerWin = contents.hostWebContents
+      ? BrowserWindow.fromWebContents(contents.hostWebContents)
+      : BrowserWindow.fromWebContents(contents);
+
+    registerBrowserWindow(childWindow, {
+      type: 'popup',
+      isPopup: true,
+      openerWindowId: openerWin?.id ?? null,
+      openerWebContentsId: contents.id
+    });
+
+    childWindow.on('closed', () => {
+      openWindows.delete(childWindow);
+    });
+
+    broadcastToWindows('popup-opened', {
+      windowId: childWindow.id,
+      webContentsId: childWindow.webContents?.id ?? null,
+      url: details?.url || childWindow.webContents?.getURL() || 'about:blank',
+      title: childWindow.getTitle() || 'Popup Window',
+      openerWindowId: openerWin?.id ?? null
+    });
   });
 });
 
@@ -238,6 +417,7 @@ function createWindow() {
 
   openWindows.add(win);
   setupWebviewSecurity(win);
+  registerBrowserWindow(win, { type: 'main', isIncognito: false });
   loadWindowContent(win, false);
 
   win.on('closed', () => {
@@ -273,6 +453,7 @@ function createIncognitoWindow() {
 
   openWindows.add(incognitoWin);
   setupWebviewSecurity(incognitoWin);
+  registerBrowserWindow(incognitoWin, { type: 'incognito', isIncognito: true });
   loadWindowContent(incognitoWin, true);
 
   incognitoWin.on('closed', () => {
@@ -317,6 +498,7 @@ function createProfileWindow(profileId, profileName = '') {
   openWindows.add(profileWin);
   profileWindows.set(profileId, profileWin);
   setupWebviewSecurity(profileWin);
+  registerBrowserWindow(profileWin, { type: 'profile', isIncognito: false, profileId, profileName });
   loadWindowContent(profileWin, { isIncognito: false, profileId, profileName });
 
   profileWin.on('closed', () => {
@@ -618,6 +800,71 @@ ipcMain.handle('download-show-in-folder', (event, filePath) => {
 
 ipcMain.handle('get-downloads-path', () => {
   return app.getPath('downloads');
+});
+
+// ================= BROWSER-WIDE WINDOW & WEBCONTENTS IPC =================
+ipcMain.handle('get-own-window-id', (event) => {
+  const win = getTargetWindow(event);
+  return win ? win.id : null;
+});
+
+ipcMain.handle('get-browser-windows', (event) => {
+  const senderWin = getTargetWindow(event);
+  return getBrowserWindowsSnapshot(senderWin?.id ?? null);
+});
+
+ipcMain.handle('focus-browser-window', (event, windowId) => {
+  const target = BrowserWindow.fromId(Number(windowId));
+  if (!target || target.isDestroyed()) {
+    return { success: false, error: `Window ${windowId} was not found.` };
+  }
+  if (target.isMinimized()) target.restore();
+  target.show();
+  target.focus();
+  return { success: true, windowId: target.id, title: target.getTitle() };
+});
+
+ipcMain.handle('close-browser-window', (event, windowId) => {
+  const target = BrowserWindow.fromId(Number(windowId));
+  if (!target || target.isDestroyed()) {
+    return { success: false, error: `Window ${windowId} was not found.` };
+  }
+  target.close();
+  return { success: true, windowId: Number(windowId) };
+});
+
+ipcMain.handle('set-unload-policy', (event, { webContentsId, allowOnce = true } = {}) => {
+  const id = Number(webContentsId);
+  if (!Number.isInteger(id)) return { success: false, error: 'Valid webContentsId is required.' };
+  if (allowOnce) {
+    autoAllowUnloadWebContents.add(id);
+  } else {
+    autoAllowUnloadWebContents.delete(id);
+  }
+  return { success: true };
+});
+
+ipcMain.handle('execute-in-webcontents', async (event, { webContentsId, script } = {}) => {
+  const id = Number(webContentsId);
+  if (!Number.isInteger(id) || typeof script !== 'string' || !script.trim()) {
+    return { success: false, error: 'Invalid webContentsId or script.' };
+  }
+  const target = webContents.fromId(id);
+  if (!target || target.isDestroyed()) {
+    return { success: false, error: `WebContents ${id} is closed or unavailable.` };
+  }
+  const ownerWin = BrowserWindow.fromWebContents(target);
+  const ownerMeta = ownerWin ? windowMetadata.get(ownerWin.id) : null;
+  const isAllowed = target.getType() === 'webview' || Boolean(ownerMeta?.isPopup);
+  if (!isAllowed) {
+    return { success: false, error: 'Access denied for non-content webContents.' };
+  }
+  try {
+    const result = await target.executeJavaScript(script, true);
+    return { success: true, result };
+  } catch (err) {
+    return { success: false, error: err?.message || 'Failed to execute script in target page.' };
+  }
 });
 
 

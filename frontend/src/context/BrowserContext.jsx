@@ -10,7 +10,8 @@ import {
   typeInWebview,
   scrollWebview,
   playMediaInWebview,
-  scrapeWebview
+  scrapeWebview,
+  setDialogPolicy
 } from '../services/browserAgent';
 
 const BrowserContext = createContext(null);
@@ -98,6 +99,15 @@ export function BrowserProvider({ children }) {
   const webviewRefs = useRef({});
   const tabsRef = useRef(tabs);
   const activeTabIdRef = useRef(activeTabId);
+  const ownWindowIdRef = useRef(null);
+  const recentPopupsRef = useRef([]);
+  const unloadDialogsRef = useRef([]);
+
+  useEffect(() => {
+    window.electronAPI?.getOwnWindowId?.()
+      .then((id) => { ownWindowIdRef.current = id ?? null; })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     tabsRef.current = tabs;
@@ -188,21 +198,54 @@ export function BrowserProvider({ children }) {
     };
   }, []);
 
-  // Listen for new tab creation from main process (e.g. Gmail account switching, target=_blank links)
+  // Listen for new tab creation, popup windows, and JS unload dialogs from main process
   useEffect(() => {
     if (!window.electronAPI?.onOpenTab) return;
     let lastUrl = '';
     let lastTime = 0;
-    const unsub = window.electronAPI.onOpenTab(({ url, isIncognito }) => {
+    const unsubTab = window.electronAPI.onOpenTab(({ url, isIncognito, isPopup }) => {
       if (url) {
         const now = Date.now();
         if (url === lastUrl && now - lastTime < 500) return;
         lastUrl = url;
         lastTime = now;
-        addTab({ url, isIncognito: isIncognitoWindow || !!isIncognito });
+        const openerTabId = activeTabIdRef.current;
+        const createdId = addTab({
+          url,
+          isIncognito: isIncognitoWindow || !!isIncognito,
+          isPopup: Boolean(isPopup),
+          openedByTabId: openerTabId
+        });
+        if (isPopup) {
+          recentPopupsRef.current = [
+            ...recentPopupsRef.current.slice(-4),
+            { kind: 'tab', tabId: createdId, url, openerTabId, timestamp: now }
+          ];
+        }
       }
     });
-    return () => unsub?.();
+
+    const unsubPopup = window.electronAPI.onPopupOpened?.((popup) => {
+      if (!popup) return;
+      recentPopupsRef.current = [
+        ...recentPopupsRef.current.slice(-4),
+        { kind: 'window', ...popup, timestamp: Date.now() }
+      ];
+    });
+
+    const unsubDialog = window.electronAPI.onJsDialogEvent?.((evt) => {
+      if (!evt) return;
+      unloadDialogsRef.current = [
+        ...unloadDialogsRef.current.slice(-4),
+        evt
+      ];
+    });
+
+    return () => {
+      unsubTab?.();
+      unsubPopup?.();
+      unsubDialog?.();
+    };
   }, [isIncognitoWindow]);
 
   // Reload user data function (profiles, bookmarks, history, settings) scoped to active user
@@ -365,7 +408,9 @@ export function BrowserProvider({ children }) {
       isLoading: Boolean(options.url && options.url !== 'about:blank'),
       canGoBack: false,
       canGoForward: false,
-      isIncognito: isIncog
+      isIncognito: isIncog,
+      isPopup: Boolean(options.isPopup),
+      ...(options.openedByTabId ? { openedByTabId: options.openedByTabId } : {})
     };
     setTabs(prev => {
       const next = [...prev, newTab];
@@ -494,34 +539,150 @@ export function BrowserProvider({ children }) {
     };
   };
 
-  const getActiveReadyWebview = async () => {
-    const tabId = activeTabIdRef.current;
-    const currentTab = tabsRef.current.find(t => t.id === tabId);
-    if (!currentTab || !currentTab.url || currentTab.url === 'about:blank') {
-      throw new Error('No web page is loaded in the active tab yet.');
+  const getTabReadyWebview = async (targetTabId = activeTabIdRef.current) => {
+    const currentTab = tabsRef.current.find(t => t.id === targetTabId);
+    if (!currentTab) {
+      throw new Error(`Tab "${targetTabId}" was not found or was closed.`);
     }
-    const webview = webviewRefs.current[tabId] || await waitForWebviewRef(webviewRefs, tabId);
-    await waitForWebviewDomReady(webview);
-    return { tabId, webview, currentTab };
+    if (currentTab.loadError) {
+      throw new Error(`Tab "${targetTabId}" is inaccessible (${currentTab.loadError.description || 'page failed to load'}).`);
+    }
+    if (!currentTab.url || currentTab.url === 'about:blank') {
+      throw new Error('No web page is loaded in the target tab yet.');
+    }
+    const webview = webviewRefs.current[targetTabId] || await waitForWebviewRef(webviewRefs, targetTabId);
+    try {
+      await waitForWebviewDomReady(webview);
+    } catch (err) {
+      throw new Error(`Loading timeout: ${err?.message || 'Target tab did not finish loading in time.'}`);
+    }
+    return { tabId: targetTabId, webview, currentTab };
+  };
+
+  const getActiveReadyWebview = () => getTabReadyWebview(activeTabIdRef.current);
+
+  const resolveAgentTarget = async ({ tabId, windowId } = {}) => {
+    if (Number.isInteger(windowId)) {
+      const windows = await window.electronAPI?.getBrowserWindows?.().catch(() => []) || [];
+      const win = windows.find(w => w.windowId === windowId);
+      if (!win) {
+        throw new Error(`Browser window ${windowId} is closed or inaccessible.`);
+      }
+      if (win.isCurrentWindow && !win.isPopup) {
+        return getTabReadyWebview(tabId || activeTabIdRef.current);
+      }
+      if (win.isPopup && Number.isInteger(win.webContentsId)) {
+        return {
+          windowId,
+          webview: { webContentsId: win.webContentsId },
+          label: win.title || win.url || `window ${windowId}`
+        };
+      }
+      const guest = Array.isArray(win.guestWebviews) ? win.guestWebviews.find(g => g.url && !g.url.startsWith('about:')) || win.guestWebviews[0] : null;
+      if (guest && Number.isInteger(guest.webContentsId)) {
+        return {
+          windowId,
+          webview: { webContentsId: guest.webContentsId },
+          label: guest.title || guest.url || win.title
+        };
+      }
+      throw new Error(`Browser window ${windowId} has no accessible web page.`);
+    }
+
+    if (tabId) {
+      return getTabReadyWebview(tabId);
+    }
+    return getActiveReadyWebview();
+  };
+
+  const observeSingleWebviewSafe = async (target, options = {}) => {
+    if (!target) return null;
+    try {
+      if (typeof target.executeJavaScript === 'function' && target.dataset?.agentDomReady !== 'true') {
+        await waitForWebviewDomReady(target, options.timeoutMs || 5000);
+      }
+      return await observeWebview(target, options);
+    } catch {
+      return null;
+    }
   };
 
   const observeBrowserState = async () => {
     const currentTabs = tabsRef.current;
     const currentActiveId = activeTabIdRef.current;
     const currentActive = currentTabs.find(t => t.id === currentActiveId) || currentTabs[0];
-    const webview = webviewRefs.current[currentActiveId];
+    const activeWebview = webviewRefs.current[currentActiveId];
 
-    let dom = null;
-    if (webview && currentActive?.url && !currentActive.url.startsWith('about:')) {
+    const dom = currentActive?.url && !currentActive.url.startsWith('about:') && !currentActive.loadError
+      ? await observeSingleWebviewSafe(activeWebview, { maxElements: 60, textLimit: 2800, timeoutMs: 6000 })
+      : null;
+
+    // Observe accessible background tabs concisely so the agent can locate elements across tabs
+    const bgTabs = currentTabs
+      .filter(t => t.id !== currentActiveId && t.url && !t.url.startsWith('about:') && !t.loadError)
+      .slice(0, 5);
+
+    const bgObservations = new Map();
+    await Promise.allSettled(
+      bgTabs.map(async (t) => {
+        const wv = webviewRefs.current[t.id];
+        if (!wv) return;
+        const obs = await observeSingleWebviewSafe(wv, {
+          maxElements: t.isPopup ? 25 : 12,
+          textLimit: t.isPopup ? 900 : 350,
+          timeoutMs: 2500
+        });
+        if (obs) bgObservations.set(t.id, obs);
+      })
+    );
+
+    // Query Electron browser-wide window & popup registry
+    let browserWindows = [];
+    if (window.electronAPI?.getBrowserWindows) {
       try {
-        if (webview.dataset.agentDomReady !== 'true') {
-          await waitForWebviewDomReady(webview, 6000);
-        }
-        dom = await observeWebview(webview);
+        const rawWindows = await window.electronAPI.getBrowserWindows();
+        const remoteTargets = (Array.isArray(rawWindows) ? rawWindows : []).filter(w => !w.isCurrentWindow);
+        const remoteObservations = new Map();
+
+        await Promise.allSettled(
+          remoteTargets.slice(0, 4).map(async (w) => {
+            const targetWcId = w.isPopup && Number.isInteger(w.webContentsId)
+              ? w.webContentsId
+              : w.guestWebviews?.find(g => g.url && !g.url.startsWith('about:'))?.webContentsId;
+            if (!Number.isInteger(targetWcId)) return;
+            const obs = await observeSingleWebviewSafe(
+              { webContentsId: targetWcId },
+              { maxElements: w.isPopup ? 35 : 12, textLimit: w.isPopup ? 1200 : 350 }
+            );
+            if (obs) remoteObservations.set(w.windowId, obs);
+          })
+        );
+
+        browserWindows = (Array.isArray(rawWindows) ? rawWindows : []).map(w => ({
+          windowId: w.windowId,
+          type: w.type,
+          title: w.title,
+          url: w.url,
+          isFocused: Boolean(w.isFocused),
+          isCurrentWindow: Boolean(w.isCurrentWindow),
+          isPopup: Boolean(w.isPopup),
+          isLoading: Boolean(w.isLoading),
+          ...(w.openerWindowId ? { openerWindowId: w.openerWindowId } : {}),
+          ...(remoteObservations.has(w.windowId) ? { dom: remoteObservations.get(w.windowId) } : {})
+        }));
       } catch {
-        dom = null;
+        browserWindows = [];
       }
     }
+
+    const activeTabIds = new Set(currentTabs.map(t => t.id));
+    const openWindowIds = new Set(browserWindows.map(w => w.windowId));
+    recentPopupsRef.current = recentPopupsRef.current.filter(p =>
+      (p.kind === 'tab' && activeTabIds.has(p.tabId)) ||
+      (p.kind === 'window' && openWindowIds.has(p.windowId))
+    );
+
+    const unloadDialogs = unloadDialogsRef.current.slice(-3);
 
     return {
       activeTab: currentActive
@@ -530,15 +691,26 @@ export function BrowserProvider({ children }) {
             title: dom?.title || currentActive.title,
             url: dom?.url || currentActive.url,
             isLoading: Boolean(currentActive.isLoading),
-            isIncognito: Boolean(currentActive.isIncognito)
+            isIncognito: Boolean(currentActive.isIncognito),
+            ...(currentActive.loadError ? { loadError: currentActive.loadError } : {})
           }
         : null,
-      tabs: currentTabs.map(t => ({
-        id: t.id,
-        title: t.title,
-        url: t.url,
-        isActive: t.id === currentActiveId
-      })),
+      tabs: currentTabs.map(t => {
+        const bgDom = bgObservations.get(t.id);
+        return {
+          id: t.id,
+          title: bgDom?.title || t.title,
+          url: bgDom?.url || t.url,
+          isActive: t.id === currentActiveId,
+          isLoading: Boolean(t.isLoading),
+          ...(t.isPopup ? { isPopup: true } : {}),
+          ...(t.loadError ? { loadError: t.loadError } : {}),
+          ...(bgDom ? { dom: bgDom } : {})
+        };
+      }),
+      windows: browserWindows,
+      recentPopups: recentPopupsRef.current,
+      unloadDialogs,
       dom
     };
   };
@@ -565,26 +737,52 @@ export function BrowserProvider({ children }) {
       }
 
       case 'click': {
-        const { webview } = await getActiveReadyWebview();
+        const prevTabIds = new Set(tabsRef.current.map(t => t.id));
+        const prevPopupCount = recentPopupsRef.current.length;
+        const { webview, tabId, windowId } = await resolveAgentTarget(action);
         const res = await clickInWebview(webview, action);
+
+        const newTab = tabsRef.current.find(t => !prevTabIds.has(t.id));
+        const newPopups = recentPopupsRef.current.slice(prevPopupCount);
+        const effects = [];
+        if (res.urlChanged) effects.push('navigated');
+        if (newTab) effects.push(`opened tab ${newTab.id} (${newTab.url})`);
+        const popupWin = newPopups.find(p => p.kind === 'window');
+        if (popupWin) effects.push(`opened popup window ${popupWin.windowId}`);
+        if (Array.isArray(res.triggeredDialogs) && res.triggeredDialogs.length > 0) {
+          const lastDlg = res.triggeredDialogs[res.triggeredDialogs.length - 1];
+          effects.push(`JS ${lastDlg.type}: "${lastDlg.message}" -> ${lastDlg.outcome}`);
+        }
+        const scopeTag = Number.isInteger(windowId)
+          ? ` in window ${windowId}`
+          : (tabId && tabId !== activeTabIdRef.current ? ` in tab ${tabId}` : '');
+
         return {
-          summary: `Clicked "${res.label || 'element'}"${res.href ? ` (${res.href})` : ''}.`
+          summary: `Clicked "${res.label || 'element'}"${scopeTag}${res.href ? ` (${res.href})` : ''}${effects.length ? `; ${effects.join('; ')}` : ''}.`
         };
       }
 
       case 'type': {
-        const { webview } = await getActiveReadyWebview();
+        const { webview, tabId, windowId } = await resolveAgentTarget(action);
         const res = await typeInWebview(webview, action);
+        const typedText = res.isPassword ? '[REDACTED]' : action.text;
+        const scopeTag = Number.isInteger(windowId)
+          ? ` in window ${windowId}`
+          : (tabId && tabId !== activeTabIdRef.current ? ` in tab ${tabId}` : '');
         return {
-          summary: `Typed "${action.text}" into ${res.tag}${res.submitted ? ' and submitted' : ''}.`
+          summary: `Typed "${typedText}" into ${res.tag}${scopeTag}${res.submitted ? ' and submitted' : ''}.`,
+          isPassword: Boolean(res.isPassword)
         };
       }
 
       case 'scroll': {
-        const { webview } = await getActiveReadyWebview();
+        const { webview, tabId, windowId } = await resolveAgentTarget(action);
         const res = await scrollWebview(webview, action);
+        const scopeTag = Number.isInteger(windowId)
+          ? ` in window ${windowId}`
+          : (tabId && tabId !== activeTabIdRef.current ? ` in tab ${tabId}` : '');
         return {
-          summary: `Scrolled ${action.direction} (scrollY: ${res.scrollY}/${res.scrollHeight}).`
+          summary: `Scrolled ${action.direction}${scopeTag} (scrollY: ${res.scrollY}/${res.scrollHeight}).`
         };
       }
 
@@ -623,41 +821,73 @@ export function BrowserProvider({ children }) {
           return { summary: `Closed tab ${targetId}.` };
         }
         if (action.operation === 'back') {
-          const webview = webviewRefs.current[currentActiveId];
+          const targetId = action.tabId || currentActiveId;
+          const webview = webviewRefs.current[targetId];
           if (!webview || !webview.canGoBack?.()) {
-            throw new Error('Cannot go back in the active tab.');
+            throw new Error('Cannot go back in the target tab.');
           }
           webview.goBack();
           await settleAfterInteraction(webview);
-          return { summary: 'Navigated back.' };
+          return { summary: `Navigated back (${webview.getURL?.() || targetId}).` };
         }
         if (action.operation === 'forward') {
-          const webview = webviewRefs.current[currentActiveId];
+          const targetId = action.tabId || currentActiveId;
+          const webview = webviewRefs.current[targetId];
           if (!webview || !webview.canGoForward?.()) {
-            throw new Error('Cannot go forward in the active tab.');
+            throw new Error('Cannot go forward in the target tab.');
           }
           webview.goForward();
           await settleAfterInteraction(webview);
-          return { summary: 'Navigated forward.' };
+          return { summary: `Navigated forward (${webview.getURL?.() || targetId}).` };
         }
         if (action.operation === 'reload') {
-          const webview = webviewRefs.current[currentActiveId];
-          if (!webview) throw new Error('No active webview to reload.');
-          reloadTab(currentActiveId);
+          const targetId = action.tabId || currentActiveId;
+          const webview = webviewRefs.current[targetId];
+          if (!webview) throw new Error('No target webview to reload.');
+          reloadTab(targetId);
           await settleAfterInteraction(webview, 8000);
-          return { summary: 'Reloaded active tab.' };
+          return { summary: `Reloaded tab ${targetId}.` };
         }
         throw new Error(`Unsupported tab operation: ${action.operation}`);
       }
 
+      case 'window': {
+        if (!window.electronAPI?.focusBrowserWindow || !window.electronAPI?.closeBrowserWindow) {
+          throw new Error('Window management API is unavailable.');
+        }
+        if (action.operation === 'focus') {
+          const res = await window.electronAPI.focusBrowserWindow(action.windowId);
+          if (!res?.success) throw new Error(res?.error || `Failed to focus window ${action.windowId}.`);
+          return { summary: `Focused window ${action.windowId} (${res.title || 'window'}).` };
+        }
+        if (action.operation === 'close') {
+          const res = await window.electronAPI.closeBrowserWindow(action.windowId);
+          if (!res?.success) throw new Error(res?.error || `Failed to close window ${action.windowId}.`);
+          return { summary: `Closed window ${action.windowId}.` };
+        }
+        throw new Error(`Unsupported window operation: ${action.operation}`);
+      }
+
+      case 'dialog': {
+        const { webview, tabId, windowId } = await resolveAgentTarget(action);
+        await setDialogPolicy(webview, { decision: action.decision, promptText: action.promptText });
+        unloadDialogsRef.current = [];
+        const scopeTag = Number.isInteger(windowId)
+          ? ` on window ${windowId}`
+          : (tabId && tabId !== activeTabIdRef.current ? ` on tab ${tabId}` : '');
+        return {
+          summary: `Prepared JS dialog policy (${action.decision})${scopeTag}.`
+        };
+      }
+
       case 'play_media': {
-        const { webview } = await getActiveReadyWebview();
+        const { webview } = await resolveAgentTarget(action);
         const res = await playMediaInWebview(webview, action);
         return { summary: `Playing media on "${res.title || 'active page'}".` };
       }
 
       case 'scrape': {
-        const { webview } = await getActiveReadyWebview();
+        const { webview } = await resolveAgentTarget(action);
         const scraped = await scrapeWebview(webview, action);
         const headingCount = scraped.raw?.headings?.length ?? 0;
         const tableCount = scraped.raw?.tables?.length ?? 0;

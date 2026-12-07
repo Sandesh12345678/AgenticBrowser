@@ -418,7 +418,7 @@ export default function SettingsModal() {
 
                 <div>
                   <div style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                    Gemini reads <code>GEMINI_API_KEY</code> from the project-root <code>.env</code> file on the backend. Restart the backend after changing it. The key is not sent to or stored in browser settings.
+                    Vertex AI reads <code>GOOGLE_CLOUD_PROJECT</code> and <code>GOOGLE_CLOUD_LOCATION</code> from the project-root <code>.env</code> file on the backend and authenticates via Google Cloud Application Default Credentials (ADC). Restart the backend after changing them.
                   </div>
                 </div>
 

@@ -71,7 +71,7 @@ export default function SidePanel() {
   const aiStatusLabel = {
     checking: 'Checking...',
     ready: 'AI Ready',
-    missing: 'Set GEMINI_API_KEY',
+    missing: 'Configure Vertex AI',
     unavailable: 'Backend unavailable'
   }[aiStatus];
 

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
+import { GoogleGenAI } from '@google/genai';
 import {
   extractUsageMetadata,
   serializeHistory,
@@ -8,10 +9,10 @@ import {
 
 export { extractUsageMetadata, serializeHistory, serializeObservation };
 
-const router = Router();
-const PRIMARY_MODEL = 'gemini-3.8-flash';
-const FALLBACK_MODELS = ['gemini-3.6-flash', 'gemini-3.5-flash-lite'];
-const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
+const PRIMARY_MODEL = 'gemini-3.5-flash';
+const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
+const DEFAULT_VERTEX_PROJECT = 'krushibot-469413';
+const DEFAULT_VERTEX_LOCATION = 'global';
 const REQUEST_TIMEOUT_MS = 30000;
 const FALLBACK_TIMEOUT_MS = 10000;
 const DEFAULT_MAX_STEPS = 12;
@@ -41,29 +42,93 @@ function parseTargetScope(rawAction) {
   };
 }
 
-function requestInteraction(apiKey, model, input, timeoutMs) {
-  return fetch(INTERACTIONS_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey
-    },
-    body: JSON.stringify({
+let cachedVertexClient = null;
+let cachedVertexClientKey = '';
+
+export function getVertexConfig() {
+  const project = process.env.GOOGLE_CLOUD_PROJECT?.trim() || DEFAULT_VERTEX_PROJECT;
+  const location = process.env.GOOGLE_CLOUD_LOCATION?.trim() || DEFAULT_VERTEX_LOCATION;
+  return { project, location };
+}
+
+/**
+ * Returns a GoogleGenAI client configured for Vertex AI using Application Default Credentials (ADC).
+ */
+export function getVertexClient() {
+  const { project, location } = getVertexConfig();
+  const cacheKey = `${project}::${location}`;
+  if (!cachedVertexClient || cachedVertexClientKey !== cacheKey) {
+    cachedVertexClient = new GoogleGenAI({
+      vertexai: true,
+      project,
+      location
+    });
+    cachedVertexClientKey = cacheKey;
+  }
+  return cachedVertexClient;
+}
+
+async function requestModelResponse(client, model, contents, timeoutMs) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  try {
+    return await client.models.generateContent({
       model,
-      input,
-      store: false,
-      generation_config: {
-        max_output_tokens: 1024,
-        temperature: 0.3
+      contents,
+      config: {
+        maxOutputTokens: 1024,
+        temperature: 0.3,
+        abortSignal: timeoutSignal
       }
-    }),
-    signal: AbortSignal.timeout(timeoutMs)
-  });
+    });
+  } catch (error) {
+    // @google/genai wraps caller abort signals via controller.abort(), turning TimeoutError into AbortError.
+    if (timeoutSignal.aborted && error?.name === 'AbortError') {
+      throw timeoutSignal.reason || new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }
+    throw error;
+  }
+}
+
+function extractResponseText(response) {
+  if (typeof response?.text === 'string') {
+    return response.text.trim();
+  }
+  const parts = response?.candidates?.[0]?.content?.parts;
+  if (Array.isArray(parts)) {
+    return parts
+      .filter(part => !part?.thought && typeof part?.text === 'string')
+      .map(part => part.text)
+      .join('')
+      .trim();
+  }
+  return '';
+}
+
+function extractApiErrorDetails(error) {
+  const status = Number.isInteger(error?.status)
+    ? error.status
+    : (Number.isInteger(error?.statusCode) ? error.statusCode : null);
+  let message = typeof error?.message === 'string' ? error.message.trim() : '';
+  let payload = null;
+  if (message.startsWith('{')) {
+    try {
+      payload = JSON.parse(message);
+      if (typeof payload?.error?.message === 'string' && payload.error.message.trim()) {
+        message = payload.error.message.trim();
+      } else if (typeof payload?.message === 'string' && payload.message.trim()) {
+        message = payload.message.trim();
+      }
+    } catch {
+      payload = null;
+    }
+  }
+  return { status, message, payload };
 }
 
 function isRequestTimeout(error) {
-  return error.name === 'TimeoutError' ||
-    (error.name === 'AbortError' && /timeout/i.test(error.message));
+  return error?.name === 'TimeoutError' ||
+    error?.name === 'RequestTimeoutError' ||
+    (error?.name === 'AbortError' && /timeout/i.test(error?.message || ''));
 }
 
 function extractJsonObject(rawText) {
@@ -398,164 +463,177 @@ RULES:
 - Never fabricate URLs, results, or page contents you did not observe.`;
 }
 
-router.use((req, res, next) => {
-  const origin = req.get('origin');
-  if (origin && !allowedOrigins.has(origin)) {
-    return res.status(403).json({ success: false, message: 'Agent requests are only allowed from the desktop app.' });
-  }
-  next();
-});
+export function createAgentRouter({ getClient = getVertexClient } = {}) {
+  const router = Router();
 
-router.get('/status', (req, res) => {
-  res.json({ configured: Boolean(process.env.GEMINI_API_KEY?.trim()) });
-});
-
-router.post('/respond', async (req, res) => {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
-    return res.status(503).json({
-      success: false,
-      message: 'Gemini is not configured. Set GEMINI_API_KEY in the project-root .env and restart the backend.'
-    });
-  }
-
-  const body = req.body || {};
-  const rawGoal = typeof body.goal === 'string' ? body.goal : body.prompt;
-  const pageContext = body.pageContext;
-  const observation = body.observation;
-  const history = body.history;
-  const taskId = trimString(body.taskId, 100) || crypto.randomUUID();
-  const step = Number.isInteger(body.step) && body.step > 0 ? Math.min(body.step, 20) : 1;
-  const maxSteps = Number.isInteger(body.maxSteps) && body.maxSteps > 0
-    ? Math.min(body.maxSteps, 20)
-    : DEFAULT_MAX_STEPS;
-
-  if (typeof rawGoal !== 'string' || !rawGoal.trim()) {
-    return res.status(400).json({ success: false, message: 'A non-empty goal or prompt is required.' });
-  }
-  if (rawGoal.length > 4000) {
-    return res.status(400).json({ success: false, message: 'The agent goal is too long.' });
-  }
-  if (pageContext !== undefined && (typeof pageContext !== 'string' || pageContext.length > 4000)) {
-    return res.status(400).json({ success: false, message: 'The page context is too long.' });
-  }
-
-  const input = buildPlannerPrompt({
-    goal: rawGoal.trim(),
-    step,
-    maxSteps,
-    history,
-    observation,
-    pageContext
+  router.use((req, res, next) => {
+    const origin = req.get('origin');
+    if (origin && !allowedOrigins.has(origin)) {
+      return res.status(403).json({ success: false, message: 'Agent requests are only allowed from the desktop app.' });
+    }
+    next();
   });
 
-  let response;
-  let data;
-  let primaryFailure = 'is overloaded';
-  const attemptedModels = [];
-  const models = [PRIMARY_MODEL, ...FALLBACK_MODELS];
-  const timedOutModels = [];
+  router.get('/status', (req, res) => {
+    const { project, location } = getVertexConfig();
+    res.json({
+      configured: Boolean(project && location),
+      provider: 'vertexai',
+      project,
+      location
+    });
+  });
 
-  for (const [index, model] of models.entries()) {
-    attemptedModels.push(model);
-    if (model !== PRIMARY_MODEL) {
-      console.warn(`Gemini model ${attemptedModels[attemptedModels.length - 2]} is unavailable; trying ${model}.`);
+  router.post('/respond', async (req, res) => {
+    const body = req.body || {};
+    const rawGoal = typeof body.goal === 'string' ? body.goal : body.prompt;
+    const pageContext = body.pageContext;
+    const observation = body.observation;
+    const history = body.history;
+    const taskId = trimString(body.taskId, 100) || crypto.randomUUID();
+    const step = Number.isInteger(body.step) && body.step > 0 ? Math.min(body.step, 20) : 1;
+    const maxSteps = Number.isInteger(body.maxSteps) && body.maxSteps > 0
+      ? Math.min(body.maxSteps, 20)
+      : DEFAULT_MAX_STEPS;
+
+    if (typeof rawGoal !== 'string' || !rawGoal.trim()) {
+      return res.status(400).json({ success: false, message: 'A non-empty goal or prompt is required.' });
+    }
+    if (rawGoal.length > 4000) {
+      return res.status(400).json({ success: false, message: 'The agent goal is too long.' });
+    }
+    if (pageContext !== undefined && (typeof pageContext !== 'string' || pageContext.length > 4000)) {
+      return res.status(400).json({ success: false, message: 'The page context is too long.' });
     }
 
-    try {
-      const timeoutMs = index === 0 ? REQUEST_TIMEOUT_MS : FALLBACK_TIMEOUT_MS;
-      response = await requestInteraction(apiKey, model, input, timeoutMs);
-    } catch (error) {
-      const detail = error.cause?.code || error.message;
-      console.error(`Gemini request for ${model} could not be completed:`, detail);
-      if (isRequestTimeout(error)) {
-        timedOutModels.push(model);
-        if (index === 0) primaryFailure = 'timed out';
-        if (index < models.length - 1) {
-          console.warn(`Gemini request for ${model} timed out; trying ${models[index + 1]}.`);
-          continue;
-        }
-        return res.status(504).json({
-          success: false,
-          message: `Gemini timed out while trying these models: ${timedOutModels.join(', ')}.`
-        });
+    const input = buildPlannerPrompt({
+      goal: rawGoal.trim(),
+      step,
+      maxSteps,
+      history,
+      observation,
+      pageContext
+    });
+
+    const client = getClient();
+    let modelResponse = null;
+    let primaryFailure = 'is overloaded';
+    const attemptedModels = [];
+    const models = [PRIMARY_MODEL, ...FALLBACK_MODELS];
+    const timedOutModels = [];
+
+    for (const [index, model] of models.entries()) {
+      attemptedModels.push(model);
+      if (model !== PRIMARY_MODEL) {
+        console.warn(`Gemini model ${attemptedModels[attemptedModels.length - 2]} is unavailable; trying ${model}.`);
       }
-      const message = attemptedModels.length > 1
-        ? `Gemini's primary model ${primaryFailure}, but fallback model ${model} could not be reached (${detail}).`
-        : `Could not connect to the Gemini API (${detail}).`;
-      return res.status(502).json({ success: false, message });
+
+      try {
+        const timeoutMs = index === 0 ? REQUEST_TIMEOUT_MS : FALLBACK_TIMEOUT_MS;
+        modelResponse = await requestModelResponse(client, model, input, timeoutMs);
+      } catch (error) {
+        if (isRequestTimeout(error)) {
+          const detail = error.cause?.code || error.message;
+          console.error(`Gemini request for ${model} could not be completed:`, detail);
+          timedOutModels.push(model);
+          if (index === 0) primaryFailure = 'timed out';
+          if (index < models.length - 1) {
+            console.warn(`Gemini request for ${model} timed out; trying ${models[index + 1]}.`);
+            continue;
+          }
+          return res.status(504).json({
+            success: false,
+            message: `Gemini timed out while trying these models: ${timedOutModels.join(', ')}.`
+          });
+        }
+
+        const apiError = extractApiErrorDetails(error);
+        if (apiError.status !== null) {
+          const usage = extractUsageMetadata(apiError.payload || error);
+          console.info(
+            `[Agent Usage] taskId=${taskId} step=${step} model=${model} status=${apiError.status}` +
+            ` promptTokenCount=${usage?.promptTokenCount ?? 'unavailable'}` +
+            ` candidatesTokenCount=${usage?.candidatesTokenCount ?? 'unavailable'}` +
+            ` totalTokenCount=${usage?.totalTokenCount ?? 'unavailable'}`
+          );
+
+          if (apiError.status === 503 || apiError.status === 404) {
+            if (index < models.length - 1) {
+              continue;
+            }
+            const providerMessage = apiError.message || `Vertex AI request failed with status ${apiError.status}.`;
+            return res.status(502).json({
+              success: false,
+              message: attemptedModels.length > 1
+                ? `All attempted Gemini models (${attemptedModels.join(', ')}) are currently unavailable. ${providerMessage}`
+                : providerMessage
+            });
+          }
+
+          const providerMessage = apiError.message || `Vertex AI request failed with status ${apiError.status}.`;
+          return res.status(502).json({
+            success: false,
+            message: providerMessage
+          });
+        }
+
+        const detail = error.cause?.code || error.message;
+        console.error(`Gemini request for ${model} could not be completed:`, detail);
+        if (/default credentials/i.test(error?.message || '')) {
+          return res.status(503).json({
+            success: false,
+            message: 'Vertex AI Application Default Credentials (ADC) are not configured. Run "gcloud auth application-default login" or set GOOGLE_APPLICATION_CREDENTIALS and restart the backend.'
+          });
+        }
+        const message = attemptedModels.length > 1
+          ? `Gemini's primary model ${primaryFailure}, but fallback model ${model} could not be reached (${detail}).`
+          : `Could not connect to Vertex AI (${detail}).`;
+        return res.status(502).json({ success: false, message });
+      }
+
+      const usage = extractUsageMetadata(modelResponse);
+      console.info(
+        `[Agent Usage] taskId=${taskId} step=${step} model=${model} status=200` +
+        ` promptTokenCount=${usage?.promptTokenCount ?? 'unavailable'}` +
+        ` candidatesTokenCount=${usage?.candidatesTokenCount ?? 'unavailable'}` +
+        ` totalTokenCount=${usage?.totalTokenCount ?? 'unavailable'}`
+      );
+      break;
     }
 
-    try {
-      data = await response.json();
-    } catch {
-      data = null;
+    const text = extractResponseText(modelResponse);
+    if (!text) {
+      return res.status(502).json({ success: false, message: 'Gemini did not return a text response.' });
     }
 
-    const usage = extractUsageMetadata(data);
-    console.info(
-      `[Agent Usage] taskId=${taskId} step=${step} model=${model} status=${response.status}` +
-      ` promptTokenCount=${usage?.promptTokenCount ?? 'unavailable'}` +
-      ` candidatesTokenCount=${usage?.candidatesTokenCount ?? 'unavailable'}` +
-      ` totalTokenCount=${usage?.totalTokenCount ?? 'unavailable'}`
-    );
+    const parsed = extractJsonObject(text);
+    if (!parsed) {
+      return res.json({
+        success: true,
+        action: { type: 'done', answer: text, thought: '' },
+        text
+      });
+    }
 
-    if (response.status !== 503) break;
-  }
+    const { action, error } = validateAgentAction(parsed);
+    if (error) {
+      return res.status(502).json({ success: false, message: error });
+    }
 
-  if (!data) {
-    return res.status(502).json({ success: false, message: 'Gemini returned an unreadable response.' });
-  }
+    const responseText = action.type === 'done'
+      ? action.answer
+      : action.type === 'ask_user'
+        ? action.message
+        : action.thought || `Executing ${action.type}.`;
 
-  if (!response.ok) {
-    const providerMessage = data?.error?.message || `Gemini API request failed with status ${response.status}.`;
-    return res.status(502).json({
-      success: false,
-      message: response.status === 503 && attemptedModels.length > 1
-        ? `All attempted Gemini models (${attemptedModels.join(', ')}) are currently unavailable. ${providerMessage}`
-        : providerMessage
-    });
-  }
-
-  const outputSteps = Array.isArray(data?.steps)
-    ? data.steps.filter(s => s.type === 'model_output')
-    : [];
-  const text = outputSteps
-    .flatMap(s => Array.isArray(s.content) ? s.content : [])
-    .filter(content => content.type === 'text' && typeof content.text === 'string')
-    .map(content => content.text)
-    .join('')
-    .trim();
-
-  if (!text) {
-    return res.status(502).json({ success: false, message: 'Gemini did not return a text response.' });
-  }
-
-  const parsed = extractJsonObject(text);
-  if (!parsed) {
-    return res.json({
+    res.json({
       success: true,
-      action: { type: 'done', answer: text, thought: '' },
-      text
+      action,
+      text: responseText
     });
-  }
-
-  const { action, error } = validateAgentAction(parsed);
-  if (error) {
-    return res.status(502).json({ success: false, message: error });
-  }
-
-  const responseText = action.type === 'done'
-    ? action.answer
-    : action.type === 'ask_user'
-      ? action.message
-      : action.thought || `Executing ${action.type}.`;
-
-  res.json({
-    success: true,
-    action,
-    text: responseText
   });
-});
 
-export default router;
+  return router;
+}
+
+export default createAgentRouter();

@@ -2,48 +2,65 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { after, test } from 'node:test';
 import express from 'express';
+import { ApiError } from '@google/genai';
 import agentRoutes, {
+  createAgentRouter,
   extractUsageMetadata,
+  getVertexClient,
   serializeHistory,
   serializeObservation,
   validateAgentAction
 } from './agent.js';
 
+let mockGenerateContent = async () => ({ text: '' });
+const mockVertexClient = {
+  models: {
+    generateContent: params => mockGenerateContent(params)
+  }
+};
+
 const app = express();
 app.use(express.json());
-app.use('/api/agent', agentRoutes);
+app.use('/api/agent', createAgentRouter({ getClient: () => mockVertexClient }));
+app.use('/api/agent-default', agentRoutes);
 
 const server = app.listen(0, '127.0.0.1');
 await new Promise(resolve => server.once('listening', resolve));
 const { port } = server.address();
-const originalFetch = globalThis.fetch;
+const originalProject = process.env.GOOGLE_CLOUD_PROJECT;
+const originalLocation = process.env.GOOGLE_CLOUD_LOCATION;
 const originalApiKey = process.env.GEMINI_API_KEY;
 
 after(async () => {
-  globalThis.fetch = originalFetch;
-  if (originalApiKey === undefined) {
-    delete process.env.GEMINI_API_KEY;
-  } else {
-    process.env.GEMINI_API_KEY = originalApiKey;
-  }
+  if (originalProject === undefined) delete process.env.GOOGLE_CLOUD_PROJECT;
+  else process.env.GOOGLE_CLOUD_PROJECT = originalProject;
+
+  if (originalLocation === undefined) delete process.env.GOOGLE_CLOUD_LOCATION;
+  else process.env.GOOGLE_CLOUD_LOCATION = originalLocation;
+
+  if (originalApiKey === undefined) delete process.env.GEMINI_API_KEY;
+  else process.env.GEMINI_API_KEY = originalApiKey;
+
   await new Promise((resolve, reject) => {
     server.close(error => error ? reject(error) : resolve());
   });
 });
 
-function postRespond(payload = { goal: 'Hello' }) {
+function requestJson(path, { method = 'POST', payload } = {}) {
   return new Promise((resolve, reject) => {
-    const body = JSON.stringify(payload);
+    const body = payload !== undefined ? JSON.stringify(payload) : null;
     const req = http.request(
       {
         hostname: '127.0.0.1',
         port,
-        path: '/api/agent/respond',
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(body)
-        }
+        path,
+        method,
+        headers: body
+          ? {
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(body)
+            }
+          : {}
       },
       res => {
         let raw = '';
@@ -58,38 +75,67 @@ function postRespond(payload = { goal: 'Hello' }) {
       }
     );
     req.on('error', reject);
-    req.write(body);
+    if (body) req.write(body);
     req.end();
   });
 }
 
-function mockGeminiText(text) {
-  globalThis.fetch = async (url, options) => {
-    if (url === 'https://generativelanguage.googleapis.com/v1beta/interactions') {
-      return new Response(JSON.stringify({
-        steps: [{ type: 'model_output', content: [{ type: 'text', text }] }]
-      }), { status: 200 });
-    }
-    return originalFetch(url, options);
-  };
+function postRespond(payload = { goal: 'Hello' }) {
+  return requestJson('/api/agent/respond', { method: 'POST', payload });
 }
 
+function mockGeminiText(text) {
+  mockGenerateContent = async () => ({ text });
+}
+
+function makeApiError(status, message, extra = {}) {
+  return new ApiError({
+    status,
+    message: JSON.stringify({ error: { message }, ...extra })
+  });
+}
+
+test('initializes GoogleGenAI for Vertex AI with ADC and no API key', () => {
+  process.env.GOOGLE_CLOUD_PROJECT = 'krushibot-469413';
+  process.env.GOOGLE_CLOUD_LOCATION = 'global';
+  process.env.GEMINI_API_KEY = 'should-be-ignored';
+
+  const client = getVertexClient();
+  assert.equal(client.vertexai, true);
+  assert.equal(client.project, 'krushibot-469413');
+  assert.equal(client.location, 'global');
+  assert.equal(client.apiKey, undefined);
+  assert.equal(client.apiClient.isVertexAI(), true);
+  assert.equal(client.apiClient.getBaseUrl(), 'https://aiplatform.googleapis.com/');
+});
+
+test('reports Vertex AI configuration status from /api/agent/status', async () => {
+  process.env.GOOGLE_CLOUD_PROJECT = 'krushibot-469413';
+  process.env.GOOGLE_CLOUD_LOCATION = 'global';
+
+  const response = await requestJson('/api/agent-default/status', { method: 'GET' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    configured: true,
+    provider: 'vertexai',
+    project: 'krushibot-469413',
+    location: 'global'
+  });
+});
+
 test('uses the fallback model after a primary-model overload', async () => {
-  process.env.GEMINI_API_KEY = 'test-key';
   const models = [];
-  const upstreamResponses = [
-    new Response(JSON.stringify({ error: { message: 'Model is overloaded.' } }), { status: 503 }),
-    new Response(JSON.stringify({
-      steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify({ type: 'done', answer: 'Hello back.' }) }] }]
-    }), { status: 200 })
+  const upstreamOutcomes = [
+    () => { throw makeApiError(503, 'Model is overloaded.'); },
+    () => ({ text: JSON.stringify({ type: 'done', answer: 'Hello back.' }) })
   ];
 
-  globalThis.fetch = async (url, options) => {
-    if (url === 'https://generativelanguage.googleapis.com/v1beta/interactions') {
-      models.push(JSON.parse(options.body).model);
-      return upstreamResponses.shift();
-    }
-    return originalFetch(url, options);
+  mockGenerateContent = async params => {
+    models.push(params.model);
+    assert.equal(params.config.maxOutputTokens, 1024);
+    assert.equal(params.config.temperature, 0.3);
+    assert.ok(params.config.abortSignal instanceof AbortSignal);
+    return upstreamOutcomes.shift()();
   };
 
   const response = await postRespond();
@@ -99,11 +145,32 @@ test('uses the fallback model after a primary-model overload', async () => {
     action: { type: 'done', answer: 'Hello back.', thought: '' },
     text: 'Hello back.'
   });
-  assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.6-flash']);
+  assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite']);
+});
+
+test('uses the fallback model when a model returns 404 not found', async () => {
+  const models = [];
+  const upstreamOutcomes = [
+    () => { throw makeApiError(404, 'Publisher model was not found.'); },
+    () => ({ text: JSON.stringify({ type: 'done', answer: 'Recovered from 404.' }) })
+  ];
+
+  mockGenerateContent = async params => {
+    models.push(params.model);
+    return upstreamOutcomes.shift()();
+  };
+
+  const response = await postRespond();
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    success: true,
+    action: { type: 'done', answer: 'Recovered from 404.', thought: '' },
+    text: 'Recovered from 404.'
+  });
+  assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite']);
 });
 
 test('returns validated navigate, search_web, click, type, scrape, play_media, and ask_user actions', async () => {
-  process.env.GEMINI_API_KEY = 'test-key';
 
   mockGeminiText('```json\n{"type":"navigate","url":"https://example.com","newTab":true,"thought":"Opening target site"}\n```');
   let response = await postRespond({ goal: 'Open example.com in a new tab', step: 1 });
@@ -180,8 +247,6 @@ test('returns validated navigate, search_web, click, type, scrape, play_media, a
 });
 
 test('rejects unsafe navigation URLs and unsupported action types', async () => {
-  process.env.GEMINI_API_KEY = 'test-key';
-
   mockGeminiText(JSON.stringify({ type: 'navigate', url: 'javascript:alert(1)' }));
   let response = await postRespond();
   assert.equal(response.status, 502);
@@ -197,40 +262,30 @@ test('rejects unsafe navigation URLs and unsupported action types', async () => 
 });
 
 test('does not retry quota errors on another model', async () => {
-  process.env.GEMINI_API_KEY = 'test-key';
   const models = [];
 
-  globalThis.fetch = async (url, options) => {
-    if (url === 'https://generativelanguage.googleapis.com/v1beta/interactions') {
-      models.push(JSON.parse(options.body).model);
-      return new Response(JSON.stringify({ error: { message: 'Quota exceeded.' } }), { status: 429 });
-    }
-    return originalFetch(url, options);
+  mockGenerateContent = async params => {
+    models.push(params.model);
+    throw makeApiError(429, 'Quota exceeded.');
   };
 
   const response = await postRespond();
   assert.equal(response.status, 502);
   assert.deepEqual(await response.json(), { success: false, message: 'Quota exceeded.' });
-  assert.deepEqual(models, ['gemini-3.8-flash']);
+  assert.deepEqual(models, ['gemini-3.5-flash']);
 });
 
 test('tries a lighter model when both primary and first fallback are overloaded', async () => {
-  process.env.GEMINI_API_KEY = 'test-key';
   const models = [];
-  const upstreamResponses = [
-    new Response(JSON.stringify({ error: { message: 'Model is overloaded.' } }), { status: 503 }),
-    new Response(JSON.stringify({ error: { message: 'Model is overloaded.' } }), { status: 503 }),
-    new Response(JSON.stringify({
-      steps: [{ type: 'model_output', content: [{ type: 'text', text: 'Hello back.' }] }]
-    }), { status: 200 })
+  const upstreamOutcomes = [
+    () => { throw makeApiError(503, 'Model is overloaded.'); },
+    () => { throw makeApiError(503, 'Model is overloaded.'); },
+    () => ({ text: 'Hello back.' })
   ];
 
-  globalThis.fetch = async (url, options) => {
-    if (url === 'https://generativelanguage.googleapis.com/v1beta/interactions') {
-      models.push(JSON.parse(options.body).model);
-      return upstreamResponses.shift();
-    }
-    return originalFetch(url, options);
+  mockGenerateContent = async params => {
+    models.push(params.model);
+    return upstreamOutcomes.shift()();
   };
 
   const response = await postRespond();
@@ -240,25 +295,18 @@ test('tries a lighter model when both primary and first fallback are overloaded'
     action: { type: 'done', answer: 'Hello back.', thought: '' },
     text: 'Hello back.'
   });
-  assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']);
+  assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash']);
 });
 
 test('tries the fallback model when the primary model times out', async () => {
-  process.env.GEMINI_API_KEY = 'test-key';
   const models = [];
 
-  globalThis.fetch = async (url, options) => {
-    if (url === 'https://generativelanguage.googleapis.com/v1beta/interactions') {
-      const model = JSON.parse(options.body).model;
-      models.push(model);
-      if (model === 'gemini-3.8-flash') {
-        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
-      }
-      return new Response(JSON.stringify({
-        steps: [{ type: 'model_output', content: [{ type: 'text', text: 'Fallback reply.' }] }]
-      }), { status: 200 });
+  mockGenerateContent = async params => {
+    models.push(params.model);
+    if (params.model === 'gemini-3.5-flash') {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
     }
-    return originalFetch(url, options);
+    return { text: 'Fallback reply.' };
   };
 
   const response = await postRespond();
@@ -268,25 +316,51 @@ test('tries the fallback model when the primary model times out', async () => {
     action: { type: 'done', answer: 'Fallback reply.', thought: '' },
     text: 'Fallback reply.'
   });
-  assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.6-flash']);
+  assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite']);
+});
+
+test('treats SDK-wrapped AbortError from an expired timeoutSignal as a timeout and falls back', async () => {
+  const models = [];
+
+  mockGenerateContent = async params => {
+    models.push(params.model);
+    if (params.model === 'gemini-3.5-flash') {
+      await new Promise((_, reject) => {
+        params.config.abortSignal.addEventListener('abort', () => {
+          reject(new DOMException('This operation was aborted', 'AbortError'));
+        }, { once: true });
+        // Trigger timeout quickly in test by rejecting after the signal aborts via a micro-delay fallback?
+      });
+    }
+    return { text: 'Recovered from wrapped abort.' };
+  };
+
+  // Use a real short AbortSignal.timeout by overriding AbortSignal.timeout briefly in this test
+  const origTimeout = AbortSignal.timeout;
+  AbortSignal.timeout = () => origTimeout.call(AbortSignal, 20);
+  try {
+    const response = await postRespond();
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      success: true,
+      action: { type: 'done', answer: 'Recovered from wrapped abort.', thought: '' },
+      text: 'Recovered from wrapped abort.'
+    });
+    assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite']);
+  } finally {
+    AbortSignal.timeout = origTimeout;
+  }
 });
 
 test('tries the lighter fallback when the first fallback times out', async () => {
-  process.env.GEMINI_API_KEY = 'test-key';
   const models = [];
 
-  globalThis.fetch = async (url, options) => {
-    if (url === 'https://generativelanguage.googleapis.com/v1beta/interactions') {
-      const model = JSON.parse(options.body).model;
-      models.push(model);
-      if (model !== 'gemini-3.5-flash-lite') {
-        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
-      }
-      return new Response(JSON.stringify({
-        steps: [{ type: 'model_output', content: [{ type: 'text', text: 'Lighter fallback reply.' }] }]
-      }), { status: 200 });
+  mockGenerateContent = async params => {
+    models.push(params.model);
+    if (params.model !== 'gemini-3.8-flash') {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
     }
-    return originalFetch(url, options);
+    return { text: 'Lighter fallback reply.' };
   };
 
   const response = await postRespond();
@@ -296,49 +370,49 @@ test('tries the lighter fallback when the first fallback times out', async () =>
     action: { type: 'done', answer: 'Lighter fallback reply.', thought: '' },
     text: 'Lighter fallback reply.'
   });
-  assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']);
+  assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash']);
 });
 
 test('reports all models that timed out after exhausting fallbacks', async () => {
-  process.env.GEMINI_API_KEY = 'test-key';
   const models = [];
 
-  globalThis.fetch = async (url, options) => {
-    if (url === 'https://generativelanguage.googleapis.com/v1beta/interactions') {
-      const model = JSON.parse(options.body).model;
-      models.push(model);
-      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
-    }
-    return originalFetch(url, options);
+  mockGenerateContent = async params => {
+    models.push(params.model);
+    throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
   };
 
   const response = await postRespond();
   assert.equal(response.status, 504);
   assert.deepEqual(await response.json(), {
     success: false,
-    message: 'Gemini timed out while trying these models: gemini-3.8-flash, gemini-3.6-flash, gemini-3.5-flash-lite.'
+    message: 'Gemini timed out while trying these models: gemini-3.5-flash, gemini-3.5-flash-lite, gemini-3.8-flash.'
   });
-  assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']);
+  assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash']);
 });
 
 test('reports the transport error when a fallback request cannot connect', async () => {
-  process.env.GEMINI_API_KEY = 'test-key';
-  globalThis.fetch = async (url, options) => {
-    if (url === 'https://generativelanguage.googleapis.com/v1beta/interactions') {
-      const model = JSON.parse(options.body).model;
-      if (model === 'gemini-3.8-flash') {
-        return new Response(JSON.stringify({ error: { message: 'Model is overloaded.' } }), { status: 503 });
-      }
-      const error = new TypeError('fetch failed');
-      error.cause = { code: 'ETIMEDOUT' };
-      throw error;
+  mockGenerateContent = async params => {
+    if (params.model === 'gemini-3.5-flash') {
+      throw makeApiError(503, 'Model is overloaded.');
     }
-    return originalFetch(url, options);
+    const error = new TypeError('fetch failed');
+    error.cause = { code: 'ETIMEDOUT' };
+    throw error;
   };
 
   const response = await postRespond();
   assert.equal(response.status, 502);
-  assert.match((await response.json()).message, /fallback model gemini-3\.6-flash could not be reached \(ETIMEDOUT\)/);
+  assert.match((await response.json()).message, /fallback model gemini-3\.5-flash-lite could not be reached \(ETIMEDOUT\)/);
+});
+
+test('returns 503 with ADC instructions when Application Default Credentials are missing', async () => {
+  mockGenerateContent = async () => {
+    throw new Error('Could not load the default credentials. Browse to https://cloud.google.com/docs/authentication/getting-started for more information.');
+  };
+
+  const response = await postRespond();
+  assert.equal(response.status, 503);
+  assert.match((await response.json()).message, /Application Default Credentials \(ADC\)/);
 });
 
 test('serializes browser observations into compact structured text without verbose JSON', () => {
@@ -446,30 +520,27 @@ test('serializes action history concisely without historical thought strings', (
 });
 
 test('logs actual token usage metadata separately for primary and fallback model requests', async () => {
-  process.env.GEMINI_API_KEY = 'test-key';
   const infoLogs = [];
   const originalInfo = console.info;
   console.info = (...args) => infoLogs.push(args.join(' '));
 
   try {
     let capturedPrompt = '';
-    const upstreamResponses = [
-      new Response(JSON.stringify({
-        error: { message: 'Model is overloaded.' },
-        usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 0, totalTokenCount: 120 }
-      }), { status: 503 }),
-      new Response(JSON.stringify({
-        usage: { total_input_tokens: 120, total_output_tokens: 25, total_tokens: 145 },
-        steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify({ type: 'click', elementIndex: 0 }) }] }]
-      }), { status: 200 })
+    const upstreamOutcomes = [
+      () => {
+        throw makeApiError(503, 'Model is overloaded.', {
+          usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 0, totalTokenCount: 120 }
+        });
+      },
+      () => ({
+        usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 25, totalTokenCount: 145 },
+        text: JSON.stringify({ type: 'click', elementIndex: 0 })
+      })
     ];
 
-    globalThis.fetch = async (url, options) => {
-      if (url === 'https://generativelanguage.googleapis.com/v1beta/interactions') {
-        capturedPrompt = JSON.parse(options.body).input;
-        return upstreamResponses.shift();
-      }
-      return originalFetch(url, options);
+    mockGenerateContent = async params => {
+      capturedPrompt = params.contents;
+      return upstreamOutcomes.shift()();
     };
 
     const response = await postRespond({
@@ -498,11 +569,11 @@ test('logs actual token usage metadata separately for primary and fallback model
     assert.equal(infoLogs.length, 2);
     assert.match(
       infoLogs[0],
-      /\[Agent Usage\] taskId=task-usage-1 step=2 model=gemini-3\.8-flash status=503 promptTokenCount=120 candidatesTokenCount=0 totalTokenCount=120/
+      /\[Agent Usage\] taskId=task-usage-1 step=2 model=gemini-3\.5-flash status=503 promptTokenCount=120 candidatesTokenCount=0 totalTokenCount=120/
     );
     assert.match(
       infoLogs[1],
-      /\[Agent Usage\] taskId=task-usage-1 step=2 model=gemini-3\.6-flash status=200 promptTokenCount=120 candidatesTokenCount=25 totalTokenCount=145/
+      /\[Agent Usage\] taskId=task-usage-1 step=2 model=gemini-3\.5-flash-lite status=200 promptTokenCount=120 candidatesTokenCount=25 totalTokenCount=145/
     );
 
     assert.equal(extractUsageMetadata({}), null);
@@ -516,7 +587,6 @@ test('logs actual token usage metadata separately for primary and fallback model
 });
 
 test('validates window, dialog, and cross-tab/cross-window target routing actions', async () => {
-  process.env.GEMINI_API_KEY = 'test-key';
 
   mockGeminiText(JSON.stringify({ type: 'click', elementIndex: 2, tabId: 'tab-2', thought: 'Clicking background tab button' }));
   let response = await postRespond({ goal: 'Click Confirm in background tab' });

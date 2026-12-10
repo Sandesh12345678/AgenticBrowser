@@ -586,10 +586,10 @@ export async function scrollWebview(target, { direction = 'down', amount = 650 }
   return runPageScript(target, `(() => {
     const dir = ${JSON.stringify(direction)};
     const amt = ${Number(amount) || 650};
-    if (dir === 'top') window.scrollTo({ top: 0, behavior: 'smooth' });
-    else if (dir === 'bottom') window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
-    else if (dir === 'up') window.scrollBy({ top: -amt, behavior: 'smooth' });
-    else window.scrollBy({ top: amt, behavior: 'smooth' });
+    if (dir === 'top') window.scrollTo({ top: 0, behavior: 'auto' });
+    else if (dir === 'bottom') window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'auto' });
+    else if (dir === 'up') window.scrollBy({ top: -amt, behavior: 'auto' });
+    else window.scrollBy({ top: amt, behavior: 'auto' });
     return {
       scrollY: Math.round(window.scrollY),
       scrollHeight: Math.round(document.documentElement.scrollHeight)

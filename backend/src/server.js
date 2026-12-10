@@ -12,6 +12,7 @@ import profilesRoutes from './routes/profiles.js';
 import shortcutsRoutes from './routes/shortcuts.js';
 import authRoutes from './routes/auth.js';
 import agentRoutes from './routes/agent.js';
+import chatsRoutes from './routes/chats.js';
 import { isSupabaseConfigured } from './config/supabase.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -43,6 +44,7 @@ app.use('/api/settings', settingsRoutes);
 app.use('/api/profiles', profilesRoutes);
 app.use('/api/shortcuts', shortcutsRoutes);
 app.use('/api/agent', agentRoutes);
+app.use('/api/chats', chatsRoutes);
 
 // Health & System Info
 app.get('/api/health', (req, res) => {

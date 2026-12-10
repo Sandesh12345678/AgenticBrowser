@@ -7,6 +7,7 @@ import agentRoutes, {
   createAgentRouter,
   extractUsageMetadata,
   getVertexClient,
+  serializeChatHistory,
   serializeHistory,
   serializeObservation,
   validateAgentAction
@@ -709,4 +710,73 @@ test('serializes multi-tab, popup window, webpage modal, and JS dialog observati
       '3. dialog accept [win=4] -> Prepared JS dialog policy'
     ].join('\n')
   );
+});
+
+test('serializes full chat history and passes it into the planner prompt', async () => {
+  assert.equal(serializeChatHistory([]), 'None yet.');
+
+  const turns = [
+    { role: 'user', content: 'Open MDN and summarize fetch API' },
+    {
+      role: 'assistant',
+      status: 'done',
+      content: 'The Fetch API provides a JavaScript interface for HTTP requests.',
+      steps: ['Navigated to MDN', 'Summarized page']
+    },
+    { role: 'user', content: 'Show me a POST example' }
+  ];
+
+  const formatted = serializeChatHistory(turns);
+  assert.match(formatted, /\[Turn 1\] USER: Open MDN and summarize fetch API/);
+  assert.match(formatted, /\[Turn 2\] ASSISTANT \[Steps: Navigated to MDN -> Summarized page\]: The Fetch API/);
+  assert.match(formatted, /\[Turn 3\] USER: Show me a POST example/);
+
+  // Long chat preserves opening turn and latest turns within budget
+  const longTurns = Array.from({ length: 24 }, (_, idx) => ({
+    role: idx % 2 === 0 ? 'user' : 'assistant',
+    content: `Turn-${idx + 1} ` + 'x'.repeat(700)
+  }));
+  const compacted = serializeChatHistory(longTurns);
+  assert.ok(compacted.length <= 12000);
+  assert.match(compacted, /Turn-1 /);
+  assert.match(compacted, /Turn-24 /);
+
+  let capturedPrompt = '';
+  mockGenerateContent = async params => {
+    capturedPrompt = params.contents;
+    return { text: JSON.stringify({ type: 'done', answer: 'Here is a POST example using fetch().' }) };
+  };
+
+  const response = await postRespond({
+    goal: 'Now explain error handling for that example',
+    chatHistory: turns
+  });
+
+  assert.equal(response.status, 200);
+  assert.match(capturedPrompt, /CONVERSATION HISTORY/);
+  assert.match(capturedPrompt, /Open MDN and summarize fetch API/);
+  assert.match(capturedPrompt, /Show me a POST example/);
+  assert.match(capturedPrompt, /USER GOAL: Now explain error handling for that example/);
+});
+
+test('defaults maxSteps to 20 and preserves up to 20 action history entries', async () => {
+  const twentySteps = Array.from({ length: 20 }, (_, i) => ({
+    step: i + 1,
+    action: { type: 'click', elementIndex: i },
+    result: `Clicked item ${i + 1}`
+  }));
+
+  const serialized = serializeHistory(twentySteps);
+  assert.match(serialized, /1\. click id=0 -> Clicked item 1/);
+  assert.match(serialized, /20\. click id=19 -> Clicked item 20/);
+
+  let capturedPrompt = '';
+  mockGenerateContent = async params => {
+    capturedPrompt = params.contents;
+    return { text: JSON.stringify({ type: 'done', answer: 'Completed.' }) };
+  };
+
+  const response = await postRespond({ goal: 'Finish multi-step workflow', step: 15 });
+  assert.equal(response.status, 200);
+  assert.match(capturedPrompt, /STEP: 15 of 20/);
 });

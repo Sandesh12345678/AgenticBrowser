@@ -235,6 +235,42 @@ class ApiService {
       ...(signal && typeof payload !== 'string' ? { signal } : {})
     });
   }
+
+  // Co-Pilot Persistent Chats
+  async getChats(limit = 50) {
+    return this.request(`/chats?limit=${encodeURIComponent(limit)}`);
+  }
+
+  async createChat(payload = {}) {
+    return this.request('/chats', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async getChat(chatId) {
+    return this.request(`/chats/${encodeURIComponent(chatId)}`);
+  }
+
+  async updateChat(chatId, data) {
+    return this.request(`/chats/${encodeURIComponent(chatId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data)
+    });
+  }
+
+  async deleteChat(chatId) {
+    return this.request(`/chats/${encodeURIComponent(chatId)}`, {
+      method: 'DELETE'
+    });
+  }
+
+  async appendChatMessage(chatId, message) {
+    return this.request(`/chats/${encodeURIComponent(chatId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify(message)
+    });
+  }
 }
 
 export const api = new ApiService();

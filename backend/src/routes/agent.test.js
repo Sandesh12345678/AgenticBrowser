@@ -146,7 +146,7 @@ test('uses the fallback model after a primary-model overload', async () => {
     action: { type: 'done', answer: 'Hello back.', thought: '' },
     text: 'Hello back.'
   });
-  assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite']);
+  assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
 });
 
 test('uses the fallback model when a model returns 404 not found', async () => {
@@ -168,7 +168,7 @@ test('uses the fallback model when a model returns 404 not found', async () => {
     action: { type: 'done', answer: 'Recovered from 404.', thought: '' },
     text: 'Recovered from 404.'
   });
-  assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite']);
+  assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
 });
 
 test('returns validated navigate, search_web, click, type, scrape, play_media, and ask_user actions', async () => {
@@ -273,7 +273,7 @@ test('does not retry quota errors on another model', async () => {
   const response = await postRespond();
   assert.equal(response.status, 502);
   assert.deepEqual(await response.json(), { success: false, message: 'Quota exceeded.' });
-  assert.deepEqual(models, ['gemini-3.5-flash']);
+  assert.deepEqual(models, ['gemini-3.8-flash']);
 });
 
 test('tries a lighter model when both primary and first fallback are overloaded', async () => {
@@ -296,7 +296,7 @@ test('tries a lighter model when both primary and first fallback are overloaded'
     action: { type: 'done', answer: 'Hello back.', thought: '' },
     text: 'Hello back.'
   });
-  assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash']);
+  assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash']);
 });
 
 test('tries the fallback model when the primary model times out', async () => {
@@ -304,7 +304,7 @@ test('tries the fallback model when the primary model times out', async () => {
 
   mockGenerateContent = async params => {
     models.push(params.model);
-    if (params.model === 'gemini-3.5-flash') {
+    if (params.model === 'gemini-3.8-flash') {
       throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
     }
     return { text: 'Fallback reply.' };
@@ -317,7 +317,7 @@ test('tries the fallback model when the primary model times out', async () => {
     action: { type: 'done', answer: 'Fallback reply.', thought: '' },
     text: 'Fallback reply.'
   });
-  assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite']);
+  assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
 });
 
 test('treats SDK-wrapped AbortError from an expired timeoutSignal as a timeout and falls back', async () => {
@@ -325,7 +325,7 @@ test('treats SDK-wrapped AbortError from an expired timeoutSignal as a timeout a
 
   mockGenerateContent = async params => {
     models.push(params.model);
-    if (params.model === 'gemini-3.5-flash') {
+    if (params.model === 'gemini-3.8-flash') {
       await new Promise((_, reject) => {
         params.config.abortSignal.addEventListener('abort', () => {
           reject(new DOMException('This operation was aborted', 'AbortError'));
@@ -347,7 +347,7 @@ test('treats SDK-wrapped AbortError from an expired timeoutSignal as a timeout a
       action: { type: 'done', answer: 'Recovered from wrapped abort.', thought: '' },
       text: 'Recovered from wrapped abort.'
     });
-    assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite']);
+    assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
   } finally {
     AbortSignal.timeout = origTimeout;
   }
@@ -358,7 +358,7 @@ test('tries the lighter fallback when the first fallback times out', async () =>
 
   mockGenerateContent = async params => {
     models.push(params.model);
-    if (params.model !== 'gemini-3.8-flash') {
+    if (params.model !== 'gemini-3.5-flash') {
       throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
     }
     return { text: 'Lighter fallback reply.' };
@@ -371,7 +371,7 @@ test('tries the lighter fallback when the first fallback times out', async () =>
     action: { type: 'done', answer: 'Lighter fallback reply.', thought: '' },
     text: 'Lighter fallback reply.'
   });
-  assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash']);
+  assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash']);
 });
 
 test('reports all models that timed out after exhausting fallbacks', async () => {
@@ -386,14 +386,14 @@ test('reports all models that timed out after exhausting fallbacks', async () =>
   assert.equal(response.status, 504);
   assert.deepEqual(await response.json(), {
     success: false,
-    message: 'Gemini timed out while trying these models: gemini-3.5-flash, gemini-3.5-flash-lite, gemini-3.8-flash.'
+    message: 'Gemini timed out while trying these models: gemini-3.8-flash, gemini-3.5-flash-lite, gemini-3.5-flash.'
   });
-  assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash']);
+  assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash']);
 });
 
 test('reports the transport error when a fallback request cannot connect', async () => {
   mockGenerateContent = async params => {
-    if (params.model === 'gemini-3.5-flash') {
+    if (params.model === 'gemini-3.8-flash') {
       throw makeApiError(503, 'Model is overloaded.');
     }
     const error = new TypeError('fetch failed');
@@ -570,7 +570,7 @@ test('logs actual token usage metadata separately for primary and fallback model
     assert.equal(infoLogs.length, 2);
     assert.match(
       infoLogs[0],
-      /\[Agent Usage\] taskId=task-usage-1 step=2 model=gemini-3\.5-flash status=503 promptTokenCount=120 candidatesTokenCount=0 totalTokenCount=120/
+      /\[Agent Usage\] taskId=task-usage-1 step=2 model=gemini-3\.8-flash status=503 promptTokenCount=120 candidatesTokenCount=0 totalTokenCount=120/
     );
     assert.match(
       infoLogs[1],

@@ -1055,10 +1055,18 @@ export function BrowserProvider({ children }) {
     }
   };
 
-  const inspectElement = () => {
+  const inspectElement = (x, y) => {
     const webview = webviewRefs.current[activeTabId];
-    if (webview && typeof webview.openDevTools === 'function') {
-      webview.openDevTools({ mode: 'right' });
+    if (webview) {
+      // inspectElement(x, y) opens DevTools and highlights the element at those coords —
+      // falls back to openDevTools if the method isn't available (e.g. older Electron builds)
+      if (typeof webview.inspectElement === 'function' && x != null && y != null) {
+        webview.inspectElement(x, y);
+      } else if (typeof webview.openDevTools === 'function') {
+        webview.openDevTools({ mode: 'right' });
+      } else {
+        window.electronAPI?.openDevTools?.();
+      }
     } else {
       window.electronAPI?.openDevTools?.();
     }

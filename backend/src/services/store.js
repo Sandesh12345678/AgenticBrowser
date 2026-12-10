@@ -73,9 +73,13 @@ function getUserStore(rawUserId) {
           gemini_api_key: ''
         }
       },
-      shortcuts: []
+      shortcuts: [],
+      chats: [],
+      chatMessages: {}
     };
   }
+  if (!localStore.userStores[userId].chats) localStore.userStores[userId].chats = [];
+  if (!localStore.userStores[userId].chatMessages) localStore.userStores[userId].chatMessages = {};
   return localStore.userStores[userId];
 }
 
@@ -858,4 +862,313 @@ export async function deleteShortcut(userId, id) {
   }
 
   return true;
+}
+
+// ================= MULTI-TENANT CO-PILOT CHATS OPERATIONS =================
+
+function deriveChatTitleFromText(text) {
+  const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return 'New Chat';
+  return cleaned.length > 56 ? `${cleaned.slice(0, 53)}...` : cleaned;
+}
+
+function applyUserFilter(query, targetUserId) {
+  if (targetUserId === DEFAULT_USER_ID) {
+    return query.or(`user_id.is.null,user_id.eq.${DEFAULT_USER_ID}`);
+  }
+  return query.eq('user_id', targetUserId);
+}
+
+export async function getUserChats(userId, limit = 50) {
+  const uStore = getUserStore(userId);
+  const targetUserId = normalizeUserId(userId);
+  const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+
+  const enrichChat = (chat) => {
+    const msgs = uStore.chatMessages[chat.id] || [];
+    const lastMsg = msgs[msgs.length - 1];
+    return {
+      ...chat,
+      message_count: chat.message_count ?? (msgs.length || undefined),
+      last_message: chat.last_message ?? (lastMsg ? String(lastMsg.content || '').slice(0, 100) : '')
+    };
+  };
+
+  let supabaseChats = null;
+  if (isSupabaseConfigured) {
+    try {
+      let query = supabase
+        .from('copilot_chats')
+        .select('*')
+        .order('updated_at', { ascending: false })
+        .limit(safeLimit);
+      query = applyUserFilter(query, targetUserId);
+
+      const { data, error } = await query;
+      if (!error && Array.isArray(data)) {
+        supabaseChats = data;
+      } else if (error) {
+        console.warn('Supabase chats fetch error:', error.message);
+      }
+    } catch (err) {
+      console.warn('Supabase chats fetch failed:', err.message);
+    }
+  }
+
+  const mergedMap = new Map();
+  for (const c of uStore.chats) {
+    mergedMap.set(c.id, enrichChat(c));
+  }
+  if (supabaseChats) {
+    for (const sc of supabaseChats) {
+      const prev = mergedMap.get(sc.id);
+      mergedMap.set(sc.id, enrichChat({ ...(prev || {}), ...sc }));
+    }
+  }
+
+  return Array.from(mergedMap.values())
+    .sort((a, b) => new Date(b.updated_at || b.created_at || 0).getTime() - new Date(a.updated_at || a.created_at || 0).getTime())
+    .slice(0, safeLimit);
+}
+
+export async function createUserChat(userId, { id, title } = {}) {
+  const uStore = getUserStore(userId);
+  const targetUserId = normalizeUserId(userId);
+  const chatId = isValidUuid(id) ? id : crypto.randomUUID();
+  const cleanTitle = (typeof title === 'string' && title.trim()) ? title.trim().slice(0, 255) : 'New Chat';
+  const now = new Date().toISOString();
+
+  if (isSupabaseConfigured) {
+    try {
+      const { data, error } = await supabase
+        .from('copilot_chats')
+        .upsert([{
+          id: chatId,
+          user_id: targetUserId === DEFAULT_USER_ID ? null : targetUserId,
+          title: cleanTitle,
+          created_at: now,
+          updated_at: now
+        }], { onConflict: 'id' })
+        .select();
+
+      if (!error && data && data[0]) {
+        const existingIdx = uStore.chats.findIndex(c => c.id === data[0].id);
+        if (existingIdx === -1) uStore.chats.unshift(data[0]);
+        else uStore.chats[existingIdx] = data[0];
+        if (!uStore.chatMessages[data[0].id]) uStore.chatMessages[data[0].id] = [];
+        return data[0];
+      }
+      if (error) console.warn('Supabase chat create error:', error.message);
+    } catch (err) {
+      console.warn('Supabase chat create failed:', err.message);
+    }
+  }
+
+  const existing = uStore.chats.find(c => c.id === chatId);
+  if (existing) return existing;
+
+  const newChat = {
+    id: chatId,
+    user_id: targetUserId,
+    title: cleanTitle,
+    created_at: now,
+    updated_at: now
+  };
+  uStore.chats.unshift(newChat);
+  if (!uStore.chatMessages[chatId]) uStore.chatMessages[chatId] = [];
+  return newChat;
+}
+
+export async function getUserChatWithMessages(userId, chatId) {
+  const uStore = getUserStore(userId);
+  const targetUserId = normalizeUserId(userId);
+  const localChat = uStore.chats.find(c => c.id === chatId) || null;
+  const localMessages = [...(uStore.chatMessages[chatId] || [])];
+
+  if (isSupabaseConfigured && isValidUuid(chatId)) {
+    try {
+      let chatQuery = supabase
+        .from('copilot_chats')
+        .select('*')
+        .eq('id', chatId);
+      chatQuery = applyUserFilter(chatQuery, targetUserId);
+      const { data: chatData, error: chatErr } = await chatQuery.maybeSingle();
+
+      if (!chatErr && chatData) {
+        const { data: messagesData, error: msgErr } = await supabase
+          .from('copilot_messages')
+          .select('*')
+          .eq('chat_id', chatId)
+          .order('created_at', { ascending: true });
+
+        if (!msgErr && Array.isArray(messagesData)) {
+          // Merge Supabase and in-memory messages by id so fallback writes are never hidden
+          const msgMap = new Map();
+          for (const m of messagesData) msgMap.set(m.id, m);
+          for (const m of localMessages) {
+            if (!msgMap.has(m.id)) msgMap.set(m.id, m);
+          }
+          const mergedMessages = Array.from(msgMap.values()).sort(
+            (a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()
+          );
+          return { chat: chatData, messages: mergedMessages };
+        }
+        if (msgErr) console.warn('Supabase chat messages error:', msgErr.message);
+        return { chat: chatData, messages: localMessages };
+      }
+      if (chatErr) console.warn('Supabase chat detail error:', chatErr.message);
+    } catch (err) {
+      console.warn('Supabase chat detail failed:', err.message);
+    }
+  }
+
+  if (!localChat) return null;
+  return { chat: localChat, messages: localMessages };
+}
+
+export async function updateUserChat(userId, chatId, updates = {}) {
+  const uStore = getUserStore(userId);
+  const targetUserId = normalizeUserId(userId);
+  const now = new Date().toISOString();
+  const cleanUpdates = { updated_at: now };
+
+  if (typeof updates.title === 'string' && updates.title.trim()) {
+    cleanUpdates.title = updates.title.trim().slice(0, 255);
+  }
+
+  if (isSupabaseConfigured && isValidUuid(chatId)) {
+    try {
+      let query = supabase
+        .from('copilot_chats')
+        .update(cleanUpdates)
+        .eq('id', chatId);
+      query = applyUserFilter(query, targetUserId);
+      const { data, error } = await query.select();
+      if (!error && data && data[0]) {
+        const idx = uStore.chats.findIndex(c => c.id === chatId);
+        if (idx !== -1) uStore.chats[idx] = data[0];
+        return data[0];
+      }
+      if (error) console.warn('Supabase chat update error:', error.message);
+    } catch (err) {
+      console.warn('Supabase chat update failed:', err.message);
+    }
+  }
+
+  const idx = uStore.chats.findIndex(c => c.id === chatId);
+  if (idx === -1) return null;
+  uStore.chats[idx] = { ...uStore.chats[idx], ...cleanUpdates };
+  return uStore.chats[idx];
+}
+
+export async function deleteUserChat(userId, chatId) {
+  const uStore = getUserStore(userId);
+  const targetUserId = normalizeUserId(userId);
+
+  uStore.chats = uStore.chats.filter(c => c.id !== chatId);
+  delete uStore.chatMessages[chatId];
+
+  if (isSupabaseConfigured && isValidUuid(chatId)) {
+    try {
+      let query = supabase
+        .from('copilot_chats')
+        .delete()
+        .eq('id', chatId);
+      query = applyUserFilter(query, targetUserId);
+      await query;
+    } catch (err) {
+      console.warn('Supabase chat delete failed:', err.message);
+    }
+  }
+
+  return true;
+}
+
+export async function appendChatMessage(userId, chatId, payload = {}) {
+  const uStore = getUserStore(userId);
+  const targetUserId = normalizeUserId(userId);
+  const resolvedChatId = isValidUuid(chatId) ? chatId : crypto.randomUUID();
+  const messageId = isValidUuid(payload.id) ? payload.id : crypto.randomUUID();
+  const now = new Date().toISOString();
+
+  // Ensure parent chat exists in memory and Supabase
+  let existingChat = uStore.chats.find(c => c.id === resolvedChatId);
+  if (!existingChat) {
+    existingChat = await createUserChat(userId, { id: resolvedChatId, title: 'New Chat' });
+  }
+
+  let nextTitle = existingChat?.title || 'New Chat';
+  if (payload.role === 'user' && (!nextTitle || nextTitle === 'New Chat')) {
+    nextTitle = deriveChatTitleFromText(payload.content);
+  }
+
+  const messageRecord = {
+    id: messageId,
+    chat_id: resolvedChatId,
+    role: payload.role,
+    status: payload.status || 'done',
+    content: typeof payload.content === 'string' ? payload.content : '',
+    pause_reason: payload.pause_reason || null,
+    steps: Array.isArray(payload.steps) ? payload.steps : [],
+    scraped: payload.scraped || null,
+    created_at: now
+  };
+
+  if (isSupabaseConfigured) {
+    try {
+      // Ensure chat row exists in Supabase and update title/updated_at
+      let chatCheck = supabase.from('copilot_chats').select('id, title').eq('id', resolvedChatId);
+      chatCheck = applyUserFilter(chatCheck, targetUserId);
+      const { data: foundChat } = await chatCheck.maybeSingle();
+
+      if (!foundChat) {
+        const { error: upsertErr } = await supabase.from('copilot_chats').upsert([{
+          id: resolvedChatId,
+          user_id: targetUserId === DEFAULT_USER_ID ? null : targetUserId,
+          title: nextTitle,
+          created_at: now,
+          updated_at: now
+        }], { onConflict: 'id' });
+        if (upsertErr) console.warn('Supabase chat upsert error:', upsertErr.message);
+      } else {
+        const resolvedTitle = (payload.role === 'user' && (!foundChat.title || foundChat.title === 'New Chat'))
+          ? deriveChatTitleFromText(payload.content)
+          : foundChat.title;
+        nextTitle = resolvedTitle;
+        const { error: updErr } = await supabase
+          .from('copilot_chats')
+          .update({ title: resolvedTitle, updated_at: now })
+          .eq('id', resolvedChatId);
+        if (updErr) console.warn('Supabase chat title update error:', updErr.message);
+      }
+
+      const { data: insertedMsg, error: msgErr } = await supabase
+        .from('copilot_messages')
+        .insert([messageRecord])
+        .select();
+
+      if (!msgErr && insertedMsg && insertedMsg[0]) {
+        if (!uStore.chatMessages[resolvedChatId]) uStore.chatMessages[resolvedChatId] = [];
+        uStore.chatMessages[resolvedChatId].push(insertedMsg[0]);
+        const cIdx = uStore.chats.findIndex(c => c.id === resolvedChatId);
+        if (cIdx !== -1) {
+          uStore.chats[cIdx] = { ...uStore.chats[cIdx], title: nextTitle, updated_at: now };
+        }
+        return { message: insertedMsg[0], title: nextTitle };
+      }
+      if (msgErr) console.warn('Supabase message insert error:', msgErr.message);
+    } catch (err) {
+      console.warn('Supabase message insert failed:', err.message);
+    }
+  }
+
+  if (!uStore.chatMessages[resolvedChatId]) uStore.chatMessages[resolvedChatId] = [];
+  uStore.chatMessages[resolvedChatId].push(messageRecord);
+
+  const cIdx = uStore.chats.findIndex(c => c.id === resolvedChatId);
+  if (cIdx !== -1) {
+    uStore.chats[cIdx] = { ...uStore.chats[cIdx], title: nextTitle, updated_at: now };
+  }
+
+  return { message: messageRecord, title: nextTitle };
 }

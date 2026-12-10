@@ -1,6 +1,7 @@
 const MAX_OBSERVATION_CHARS = 10000;
-const MAX_HISTORY_CHARS = 3000;
-const MAX_HISTORY_ENTRIES = 10;
+const MAX_HISTORY_CHARS = 4500;
+const MAX_HISTORY_ENTRIES = 20;
+const MAX_CHAT_HISTORY_CHARS = 12000;
 
 function cleanText(value, maxLength = 120) {
   if (typeof value !== 'string') return '';
@@ -382,6 +383,65 @@ export function serializeHistory(history) {
   });
 
   return lines.join('\n').slice(0, MAX_HISTORY_CHARS);
+}
+
+export function serializeChatHistory(chatHistory) {
+  if (!Array.isArray(chatHistory) || chatHistory.length === 0) {
+    return 'None yet.';
+  }
+
+  const normalized = chatHistory
+    .filter(m => m && (m.role === 'user' || m.role === 'assistant'))
+    .map((m, idx) => {
+      const content = typeof m.content === 'string' ? m.content.trim() : '';
+      const stepsSummary = m.role === 'assistant' && Array.isArray(m.steps) && m.steps.length > 0
+        ? ` [Steps: ${m.steps.slice(0, 6).map(s => cleanText(typeof s === 'string' ? s : (s?.summary || s?.text || ''), 70)).filter(Boolean).join(' -> ')}]`
+        : '';
+      const statusNote = m.role === 'assistant' && m.status && m.status !== 'done'
+        ? ` [${m.status}${m.pause_reason ? `: ${m.pause_reason}` : ''}]`
+        : '';
+      return {
+        index: idx + 1,
+        role: m.role === 'user' ? 'USER' : 'ASSISTANT',
+        content,
+        meta: `${statusNote}${stepsSummary}`
+      };
+    })
+    .filter(m => m.content || m.meta);
+
+  if (normalized.length === 0) {
+    return 'None yet.';
+  }
+
+  const formatEntry = (m, contentLimit) => {
+    const body = m.content ? cleanText(m.content, contentLimit) : '(no text)';
+    return `[Turn ${m.index}] ${m.role}${m.meta}: ${body}`;
+  };
+
+  // First try generous formatting for the entire conversation
+  const fullLines = normalized.map(m => formatEntry(m, 1600));
+  const fullText = fullLines.join('\n');
+  if (fullText.length <= MAX_CHAT_HISTORY_CHARS) {
+    return fullText;
+  }
+
+  // Keep the most recent 6 turns rich while compacting older turns so the full arc stays in context
+  const recentCutoff = Math.max(0, normalized.length - 6);
+  const compactedLines = normalized.map((m, i) => {
+    const limit = i >= recentCutoff ? 1400 : 240;
+    return formatEntry(m, limit);
+  });
+
+  const compacted = compactedLines.join('\n');
+  if (compacted.length <= MAX_CHAT_HISTORY_CHARS) {
+    return compacted;
+  }
+
+  // Final safeguard: keep the opening turn(s) + as many recent turns as fit
+  const firstTurn = compactedLines[0];
+  const tailBudget = MAX_CHAT_HISTORY_CHARS - firstTurn.length - 40;
+  const tail = compactedLines.slice(1).join('\n').slice(-Math.max(0, tailBudget));
+  return `${firstTurn}\n... (earlier turns compacted) ...\n${tail}`;
 }
 
 export function extractUsageMetadata(data) {

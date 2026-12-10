@@ -36,7 +36,7 @@ export default function ContextMenu({ x, y, items, onClose }) {
     el.style.top = `${top}px`;
   }, [x, y]);
 
-  // Close on click-outside or Escape
+  // Close on: click-outside, Escape, scroll, wheel, window blur (tab/app switch)
   useEffect(() => {
     function handleDown(e) {
       if (menuRef.current && !menuRef.current.contains(e.target)) onClose();
@@ -44,11 +44,23 @@ export default function ContextMenu({ x, y, items, onClose }) {
     function handleKey(e) {
       if (e.key === 'Escape') onClose();
     }
+    // Scroll or wheel anywhere → close (user is navigating away)
+    function handleScroll() { onClose(); }
+    // Window loses focus → user switched tab or app
+    function handleBlur() { onClose(); }
+
     document.addEventListener('mousedown', handleDown, true);
     document.addEventListener('keydown', handleKey, true);
+    window.addEventListener('scroll', handleScroll, true);
+    window.addEventListener('wheel', handleScroll, { passive: true, capture: true });
+    window.addEventListener('blur', handleBlur);
+
     return () => {
       document.removeEventListener('mousedown', handleDown, true);
       document.removeEventListener('keydown', handleKey, true);
+      window.removeEventListener('scroll', handleScroll, true);
+      window.removeEventListener('wheel', handleScroll, true);
+      window.removeEventListener('blur', handleBlur);
     };
   }, [onClose]);
 

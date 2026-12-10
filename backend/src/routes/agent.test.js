@@ -7,6 +7,7 @@ import agentRoutes, {
   createAgentRouter,
   extractUsageMetadata,
   getVertexClient,
+  serializeChatHistory,
   serializeHistory,
   serializeObservation,
   validateAgentAction
@@ -145,7 +146,7 @@ test('uses the fallback model after a primary-model overload', async () => {
     action: { type: 'done', answer: 'Hello back.', thought: '' },
     text: 'Hello back.'
   });
-  assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite']);
+  assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
 });
 
 test('uses the fallback model when a model returns 404 not found', async () => {
@@ -167,7 +168,7 @@ test('uses the fallback model when a model returns 404 not found', async () => {
     action: { type: 'done', answer: 'Recovered from 404.', thought: '' },
     text: 'Recovered from 404.'
   });
-  assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite']);
+  assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
 });
 
 test('returns validated navigate, search_web, click, type, scrape, play_media, and ask_user actions', async () => {
@@ -272,7 +273,7 @@ test('does not retry quota errors on another model', async () => {
   const response = await postRespond();
   assert.equal(response.status, 502);
   assert.deepEqual(await response.json(), { success: false, message: 'Quota exceeded.' });
-  assert.deepEqual(models, ['gemini-3.5-flash']);
+  assert.deepEqual(models, ['gemini-3.8-flash']);
 });
 
 test('tries a lighter model when both primary and first fallback are overloaded', async () => {
@@ -295,7 +296,7 @@ test('tries a lighter model when both primary and first fallback are overloaded'
     action: { type: 'done', answer: 'Hello back.', thought: '' },
     text: 'Hello back.'
   });
-  assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash']);
+  assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash']);
 });
 
 test('tries the fallback model when the primary model times out', async () => {
@@ -303,7 +304,7 @@ test('tries the fallback model when the primary model times out', async () => {
 
   mockGenerateContent = async params => {
     models.push(params.model);
-    if (params.model === 'gemini-3.5-flash') {
+    if (params.model === 'gemini-3.8-flash') {
       throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
     }
     return { text: 'Fallback reply.' };
@@ -316,7 +317,7 @@ test('tries the fallback model when the primary model times out', async () => {
     action: { type: 'done', answer: 'Fallback reply.', thought: '' },
     text: 'Fallback reply.'
   });
-  assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite']);
+  assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
 });
 
 test('treats SDK-wrapped AbortError from an expired timeoutSignal as a timeout and falls back', async () => {
@@ -324,7 +325,7 @@ test('treats SDK-wrapped AbortError from an expired timeoutSignal as a timeout a
 
   mockGenerateContent = async params => {
     models.push(params.model);
-    if (params.model === 'gemini-3.5-flash') {
+    if (params.model === 'gemini-3.8-flash') {
       await new Promise((_, reject) => {
         params.config.abortSignal.addEventListener('abort', () => {
           reject(new DOMException('This operation was aborted', 'AbortError'));
@@ -346,7 +347,7 @@ test('treats SDK-wrapped AbortError from an expired timeoutSignal as a timeout a
       action: { type: 'done', answer: 'Recovered from wrapped abort.', thought: '' },
       text: 'Recovered from wrapped abort.'
     });
-    assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite']);
+    assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
   } finally {
     AbortSignal.timeout = origTimeout;
   }
@@ -357,7 +358,7 @@ test('tries the lighter fallback when the first fallback times out', async () =>
 
   mockGenerateContent = async params => {
     models.push(params.model);
-    if (params.model !== 'gemini-3.8-flash') {
+    if (params.model !== 'gemini-3.5-flash') {
       throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
     }
     return { text: 'Lighter fallback reply.' };
@@ -370,7 +371,7 @@ test('tries the lighter fallback when the first fallback times out', async () =>
     action: { type: 'done', answer: 'Lighter fallback reply.', thought: '' },
     text: 'Lighter fallback reply.'
   });
-  assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash']);
+  assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash']);
 });
 
 test('reports all models that timed out after exhausting fallbacks', async () => {
@@ -385,14 +386,14 @@ test('reports all models that timed out after exhausting fallbacks', async () =>
   assert.equal(response.status, 504);
   assert.deepEqual(await response.json(), {
     success: false,
-    message: 'Gemini timed out while trying these models: gemini-3.5-flash, gemini-3.5-flash-lite, gemini-3.8-flash.'
+    message: 'Gemini timed out while trying these models: gemini-3.8-flash, gemini-3.5-flash-lite, gemini-3.5-flash.'
   });
-  assert.deepEqual(models, ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash']);
+  assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash']);
 });
 
 test('reports the transport error when a fallback request cannot connect', async () => {
   mockGenerateContent = async params => {
-    if (params.model === 'gemini-3.5-flash') {
+    if (params.model === 'gemini-3.8-flash') {
       throw makeApiError(503, 'Model is overloaded.');
     }
     const error = new TypeError('fetch failed');
@@ -569,7 +570,7 @@ test('logs actual token usage metadata separately for primary and fallback model
     assert.equal(infoLogs.length, 2);
     assert.match(
       infoLogs[0],
-      /\[Agent Usage\] taskId=task-usage-1 step=2 model=gemini-3\.5-flash status=503 promptTokenCount=120 candidatesTokenCount=0 totalTokenCount=120/
+      /\[Agent Usage\] taskId=task-usage-1 step=2 model=gemini-3\.8-flash status=503 promptTokenCount=120 candidatesTokenCount=0 totalTokenCount=120/
     );
     assert.match(
       infoLogs[1],
@@ -709,4 +710,73 @@ test('serializes multi-tab, popup window, webpage modal, and JS dialog observati
       '3. dialog accept [win=4] -> Prepared JS dialog policy'
     ].join('\n')
   );
+});
+
+test('serializes full chat history and passes it into the planner prompt', async () => {
+  assert.equal(serializeChatHistory([]), 'None yet.');
+
+  const turns = [
+    { role: 'user', content: 'Open MDN and summarize fetch API' },
+    {
+      role: 'assistant',
+      status: 'done',
+      content: 'The Fetch API provides a JavaScript interface for HTTP requests.',
+      steps: ['Navigated to MDN', 'Summarized page']
+    },
+    { role: 'user', content: 'Show me a POST example' }
+  ];
+
+  const formatted = serializeChatHistory(turns);
+  assert.match(formatted, /\[Turn 1\] USER: Open MDN and summarize fetch API/);
+  assert.match(formatted, /\[Turn 2\] ASSISTANT \[Steps: Navigated to MDN -> Summarized page\]: The Fetch API/);
+  assert.match(formatted, /\[Turn 3\] USER: Show me a POST example/);
+
+  // Long chat preserves opening turn and latest turns within budget
+  const longTurns = Array.from({ length: 24 }, (_, idx) => ({
+    role: idx % 2 === 0 ? 'user' : 'assistant',
+    content: `Turn-${idx + 1} ` + 'x'.repeat(700)
+  }));
+  const compacted = serializeChatHistory(longTurns);
+  assert.ok(compacted.length <= 12000);
+  assert.match(compacted, /Turn-1 /);
+  assert.match(compacted, /Turn-24 /);
+
+  let capturedPrompt = '';
+  mockGenerateContent = async params => {
+    capturedPrompt = params.contents;
+    return { text: JSON.stringify({ type: 'done', answer: 'Here is a POST example using fetch().' }) };
+  };
+
+  const response = await postRespond({
+    goal: 'Now explain error handling for that example',
+    chatHistory: turns
+  });
+
+  assert.equal(response.status, 200);
+  assert.match(capturedPrompt, /CONVERSATION HISTORY/);
+  assert.match(capturedPrompt, /Open MDN and summarize fetch API/);
+  assert.match(capturedPrompt, /Show me a POST example/);
+  assert.match(capturedPrompt, /USER GOAL: Now explain error handling for that example/);
+});
+
+test('defaults maxSteps to 20 and preserves up to 20 action history entries', async () => {
+  const twentySteps = Array.from({ length: 20 }, (_, i) => ({
+    step: i + 1,
+    action: { type: 'click', elementIndex: i },
+    result: `Clicked item ${i + 1}`
+  }));
+
+  const serialized = serializeHistory(twentySteps);
+  assert.match(serialized, /1\. click id=0 -> Clicked item 1/);
+  assert.match(serialized, /20\. click id=19 -> Clicked item 20/);
+
+  let capturedPrompt = '';
+  mockGenerateContent = async params => {
+    capturedPrompt = params.contents;
+    return { text: JSON.stringify({ type: 'done', answer: 'Completed.' }) };
+  };
+
+  const response = await postRespond({ goal: 'Finish multi-step workflow', step: 15 });
+  assert.equal(response.status, 200);
+  assert.match(capturedPrompt, /STEP: 15 of 20/);
 });

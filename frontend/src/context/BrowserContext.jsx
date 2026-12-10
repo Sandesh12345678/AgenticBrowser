@@ -613,32 +613,33 @@ export function BrowserProvider({ children }) {
     const currentActive = currentTabs.find(t => t.id === currentActiveId) || currentTabs[0];
     const activeWebview = webviewRefs.current[currentActiveId];
 
-    const dom = currentActive?.url && !currentActive.url.startsWith('about:') && !currentActive.loadError
-      ? await observeSingleWebviewSafe(activeWebview, { maxElements: 60, textLimit: 2800, timeoutMs: 6000 })
-      : null;
-
-    // Observe accessible background tabs concisely so the agent can locate elements across tabs
     const bgTabs = currentTabs
       .filter(t => t.id !== currentActiveId && t.url && !t.url.startsWith('about:') && !t.loadError)
       .slice(0, 5);
 
-    const bgObservations = new Map();
-    await Promise.allSettled(
-      bgTabs.map(async (t) => {
-        const wv = webviewRefs.current[t.id];
-        if (!wv) return;
-        const obs = await observeSingleWebviewSafe(wv, {
-          maxElements: t.isPopup ? 25 : 12,
-          textLimit: t.isPopup ? 900 : 350,
-          timeoutMs: 2500
-        });
-        if (obs) bgObservations.set(t.id, obs);
-      })
-    );
+    const activeDomPromise = currentActive?.url && !currentActive.url.startsWith('about:') && !currentActive.loadError
+      ? observeSingleWebviewSafe(activeWebview, { maxElements: 60, textLimit: 2800, timeoutMs: 6000 })
+      : Promise.resolve(null);
 
-    // Query Electron browser-wide window & popup registry
-    let browserWindows = [];
-    if (window.electronAPI?.getBrowserWindows) {
+    const bgObservationsPromise = (async () => {
+      const map = new Map();
+      await Promise.allSettled(
+        bgTabs.map(async (t) => {
+          const wv = webviewRefs.current[t.id];
+          if (!wv) return;
+          const obs = await observeSingleWebviewSafe(wv, {
+            maxElements: t.isPopup ? 25 : 12,
+            textLimit: t.isPopup ? 900 : 350,
+            timeoutMs: 1200
+          });
+          if (obs) map.set(t.id, obs);
+        })
+      );
+      return map;
+    })();
+
+    const browserWindowsPromise = (async () => {
+      if (!window.electronAPI?.getBrowserWindows) return [];
       try {
         const rawWindows = await window.electronAPI.getBrowserWindows();
         const remoteTargets = (Array.isArray(rawWindows) ? rawWindows : []).filter(w => !w.isCurrentWindow);
@@ -652,13 +653,13 @@ export function BrowserProvider({ children }) {
             if (!Number.isInteger(targetWcId)) return;
             const obs = await observeSingleWebviewSafe(
               { webContentsId: targetWcId },
-              { maxElements: w.isPopup ? 35 : 12, textLimit: w.isPopup ? 1200 : 350 }
+              { maxElements: w.isPopup ? 35 : 12, textLimit: w.isPopup ? 1200 : 350, timeoutMs: 1500 }
             );
             if (obs) remoteObservations.set(w.windowId, obs);
           })
         );
 
-        browserWindows = (Array.isArray(rawWindows) ? rawWindows : []).map(w => ({
+        return (Array.isArray(rawWindows) ? rawWindows : []).map(w => ({
           windowId: w.windowId,
           type: w.type,
           title: w.title,
@@ -671,9 +672,15 @@ export function BrowserProvider({ children }) {
           ...(remoteObservations.has(w.windowId) ? { dom: remoteObservations.get(w.windowId) } : {})
         }));
       } catch {
-        browserWindows = [];
+        return [];
       }
-    }
+    })();
+
+    const [dom, bgObservations, browserWindows] = await Promise.all([
+      activeDomPromise,
+      bgObservationsPromise,
+      browserWindowsPromise
+    ]);
 
     const activeTabIds = new Set(currentTabs.map(t => t.id));
     const openWindowIds = new Set(browserWindows.map(w => w.windowId));
@@ -1048,10 +1055,18 @@ export function BrowserProvider({ children }) {
     }
   };
 
-  const inspectElement = () => {
+  const inspectElement = (x, y) => {
     const webview = webviewRefs.current[activeTabId];
-    if (webview && typeof webview.openDevTools === 'function') {
-      webview.openDevTools({ mode: 'right' });
+    if (webview) {
+      // inspectElement(x, y) opens DevTools and highlights the element at those coords —
+      // falls back to openDevTools if the method isn't available (e.g. older Electron builds)
+      if (typeof webview.inspectElement === 'function' && x != null && y != null) {
+        webview.inspectElement(x, y);
+      } else if (typeof webview.openDevTools === 'function') {
+        webview.openDevTools({ mode: 'right' });
+      } else {
+        window.electronAPI?.openDevTools?.();
+      }
     } else {
       window.electronAPI?.openDevTools?.();
     }

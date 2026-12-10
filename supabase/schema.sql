@@ -111,6 +111,30 @@ CREATE INDEX IF NOT EXISTS idx_history_url ON public.browser_history(url);
 CREATE INDEX IF NOT EXISTS idx_bookmarks_profile ON public.bookmarks(profile_id);
 CREATE INDEX IF NOT EXISTS idx_shortcuts_profile ON public.shortcuts(profile_id);
 
+-- 6. AI Co-Pilot Persistent Chat Threads & Messages
+CREATE TABLE IF NOT EXISTS public.copilot_chats (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID REFERENCES public.users(id) ON DELETE CASCADE,
+    title VARCHAR(255) NOT NULL DEFAULT 'New Chat',
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.copilot_messages (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    chat_id UUID NOT NULL REFERENCES public.copilot_chats(id) ON DELETE CASCADE,
+    role VARCHAR(20) NOT NULL CHECK (role IN ('user', 'assistant')),
+    status VARCHAR(30) DEFAULT 'done',
+    content TEXT NOT NULL DEFAULT '',
+    pause_reason VARCHAR(50),
+    steps JSONB DEFAULT '[]'::jsonb,
+    scraped JSONB,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_copilot_chats_user_updated ON public.copilot_chats(user_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_copilot_messages_chat_created ON public.copilot_messages(chat_id, created_at ASC);
+
 -- Row Level Security (RLS) setup
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.otp_codes ENABLE ROW LEVEL SECURITY;
@@ -119,6 +143,8 @@ ALTER TABLE public.browser_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.bookmarks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.browser_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.shortcuts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.copilot_chats ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.copilot_messages ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Allow all on users" ON public.users;
 CREATE POLICY "Allow all on users" ON public.users FOR ALL USING (true);
@@ -149,6 +175,12 @@ CREATE POLICY "Allow all on browser_settings" ON public.browser_settings FOR ALL
 
 DROP POLICY IF EXISTS "Allow all on shortcuts" ON public.shortcuts;
 CREATE POLICY "Allow all on shortcuts" ON public.shortcuts FOR ALL USING (true);
+
+DROP POLICY IF EXISTS "Allow all on copilot_chats" ON public.copilot_chats;
+CREATE POLICY "Allow all on copilot_chats" ON public.copilot_chats FOR ALL USING (true);
+
+DROP POLICY IF EXISTS "Allow all on copilot_messages" ON public.copilot_messages;
+CREATE POLICY "Allow all on copilot_messages" ON public.copilot_messages FOR ALL USING (true);
 
 -- Insert a default profile and settings for instant out-of-the-box usage
 INSERT INTO public.profiles (id, name, avatar_url, is_active)

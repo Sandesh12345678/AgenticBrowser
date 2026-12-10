@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import { useBrowser } from '../context/BrowserContext';
 import NewTabPage from './NewTabPage';
 import ContextMenu from './ContextMenu';
